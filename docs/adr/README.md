@@ -23,6 +23,7 @@ This directory contains Architecture Decision Records (ADRs) for MetaForge.
 | [0015](0015-embeddable-library.md) | MetaForge as an Embeddable Library | Proposed |
 | [0016](0016-extensions-map-and-descriptions.md) | Namespaced Extensions Map and Descriptions | Proposed |
 | [0017](0017-shared-schema-intake.md) | Shared Schema Intake | Proposed |
+| [0018](0018-record-labels.md) | Record Labels | Proposed |
 
 ## Creating New ADRs
 

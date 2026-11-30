@@ -96,9 +96,9 @@ The cost is that a template label cannot be sorted or filtered in SQL. When an e
 ### 8. A pure rendering function in the light core
 `metaforge.labels.render_label(entity, values, related_labels=...)` takes plain values and returns a string. It does not touch the database, so Engram can label interview records whose values live in its own claim store, and mfgen can label preview rows before they are saved.
 
-The persistence layers feed it in batches: one query per target entity per page, as `{field}_display` already works, never one query per row. Parent tokens nest at most three levels deep. The loader rejects a template cycle (A's label uses B, B's uses A) and any token that names no field.
+The persistence layers feed it in batches: one query per target entity per page, as `{field}_display` already works, never one query per row. Parent tokens nest at most three levels deep, which covers plan → plan year → enrollment. The loader rejects a template cycle (A's label uses B, B's uses A) and any token that names no field.
 
-When a query asks for it, the API adds `_label` to each row and `{field}_label` for each relation field. The frontend's `getRecordLabel()` reads `_label` first and keeps its current single-field logic as the fallback.
+The API adds `_label` to each row and `{field}_label` for each relation field only when a query asks for labels, so existing responses don't change and queries that don't need labels skip the parent lookups. The frontend's `getRecordLabel()` reads `_label` first and keeps its current single-field logic as the fallback.
 
 ### 9. A relation's default display becomes the target's label
 When a relation does not declare `displayField`, it shows the target record's label (rule 6) instead of the literal `name` column. A declared `displayField` keeps working exactly as it does today. This removes the silent blank for targets without a `name` column, and the need for hosts to copy `labelField` into each link.
@@ -139,11 +139,6 @@ A label is for people: it need not be unique, it can change, and it may depend o
 
 ### Risks
 - Changing the default relation display from `name` to the target's label can change what existing screens show where a target has a `name` column but a different `labelField`. Mitigation: the loader can log relations that rely on the default, and an entity can pin `displayField: name`.
-
-## Open Questions
-
-- Should the API always include `_label`, or only when a query asks for it? This ADR says only when asked, to keep payloads unchanged.
-- Is three levels of parent nesting enough? It covers plan → plan year → enrollment.
 
 ## Related ADRs
 

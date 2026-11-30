@@ -144,8 +144,9 @@ entity values. Layouts live in `metadata/layouts/*.yaml`, are loaded by `LayoutL
 - `backend/src/metaforge/layouts/transforms.py` — declarative bidirectional transform registry
 - `backend/src/metaforge/layouts/coercion.py` — string ↔ typed value, keyed on the entity field type
 - `backend/src/metaforge/layouts/reader.py` — `read()` → records + provenance; `LayoutReadError`
-- `backend/src/metaforge/layouts/writer.py` — `write()` → bytes in the same layout
-- `backend/src/metaforge/layouts/loader.py` — `LayoutLoader` + `parse_layout()`
+- `backend/src/metaforge/layouts/writer.py` — `write()` → bytes in the same layout; `write_iter()` /
+  `write_lines()` stream it line by line (MF-024)
+- `backend/src/metaforge/layouts/loader.py` — `LayoutLoader` (+ `from_documents()`) + `parse_layout()`
 
 ### Usage
 ```python
@@ -156,7 +157,16 @@ layout = loader.get_layout("ContactCsv")
 
 result = read(layout, csv_bytes, entity=contact_model)   # file -> records (+ provenance)
 out = write(layout, result.data, entity=contact_model)   # records -> file bytes
+
+for line in write_iter(layout, rows, entity=contact_model):  # stream: any iterable, one line out
+    sink.write(line)                                          # at a time; joins to write()'s bytes
+
+loader = LayoutLoader.from_documents(layout_dicts)          # layouts kept as data (DB rows)
 ```
+`write_lines()` yields `WrittenLine(line, kind, record_type, entity, index)` for line provenance. In a
+multi-record layout with several `data` record types (a parent followed by its children), wrap each
+record in `LayoutRecord(values, record_type)` (type code, or entity name if unique); a plain dict goes
+to the first data record type.
 Reading raises `LayoutReadError` (strict, default) on missing/unexpected columns, fixed-width length
 drift, unknown record types, trailer-count mismatch, or uncoercible values; pass `strict=False` to
 collect `ReadResult.errors` instead. For a layout using only invertible transforms,

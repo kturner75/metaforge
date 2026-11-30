@@ -1,4 +1,4 @@
-"""Write entity values back out in a file layout (MF-020).
+"""Write entity values back out in a file layout (MF-020, MF-024).
 
 The inverse of :mod:`metaforge.layouts.reader`. For a layout using only
 invertible transforms, ``read(write(records)) == records``.
@@ -7,12 +7,31 @@ Single-record layouts emit one line per data record (plus an optional header row
 for delimited files with ``hasHeader``). Multi-record layouts emit the layout's
 header record(s), then one line per data record, then the trailer record(s) —
 with any ``recordCountField`` filled in with the number of data records.
+
+Three entry points share one engine:
+
+* :func:`write_lines` streams :class:`WrittenLine` objects: each rendered line
+  with its kind, record type, entity and input position (for line provenance).
+* :func:`write_iter` streams just the lines (``bytes``, or ``str`` with
+  ``encode=False``). Records may be any iterable, so a large export never has to
+  sit in memory.
+* :func:`write` joins :func:`write_iter` into one ``bytes``/``str`` value.
+
+``b"".join(write_iter(...)) == write(...)`` (``"".join`` with ``encode=False``).
+
+In a multi-record layout with more than one ``data`` record type (a parent
+record followed by its children, say), wrap each record in a
+:class:`LayoutRecord` naming its record type. A plain dict goes to the first
+``data`` record type, as before.
 """
 
 from __future__ import annotations
 
+import codecs
 import csv
 import io
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from metaforge.layouts import coercion
@@ -29,9 +48,43 @@ if TYPE_CHECKING:
     from metaforge.metadata.loader import EntityModel
 
 
+@dataclass(frozen=True)
+class LayoutRecord:
+    """A data record tagged with the record type it should be written as.
+
+    ``record_type`` is a ``data`` record type's ``type`` code, or its
+    ``entity`` name when exactly one data record type uses that entity. Only
+    needed for multi-record layouts with more than one data record type.
+    """
+
+    values: dict[str, Any]
+    record_type: str | None = None
+
+
+@dataclass(frozen=True)
+class WrittenLine:
+    """One rendered line and where it came from.
+
+    ``kind`` is ``"columns"`` (a delimited header row), ``"header"``,
+    ``"data"`` or ``"trailer"``. ``index`` is the 0-based position of the data
+    record in the input (``None`` for other kinds). ``line`` includes the line
+    terminator. A delimited value containing a newline is quoted, so one
+    ``WrittenLine`` is one logical row even if it spans physical lines.
+    """
+
+    line: bytes | str
+    kind: str
+    record_type: str | None = None
+    entity: str | None = None
+    index: int | None = None
+
+
+Record = dict[str, Any] | LayoutRecord
+
+
 def write(
     layout: LayoutDefinition,
-    records: list[dict[str, Any]],
+    records: Iterable[Record],
     *,
     entity: EntityModel | None = None,
     entities: dict[str, EntityModel] | None = None,
@@ -40,15 +93,53 @@ def write(
     """Write ``records`` (data value dicts) into ``layout``'s file format.
 
     Returns ``bytes`` encoded with the layout's encoding, or ``str`` when
-    ``encode=False``.
+    ``encode=False``. Builds the whole file in memory; use :func:`write_iter`
+    or :func:`write_lines` to stream a large one.
+    """
+    parts = list(write_iter(layout, records, entity=entity, entities=entities, encode=encode))
+    if encode:
+        if not parts:
+            # An empty file still carries a BOM in encodings that write one.
+            return "".encode(layout.format.encoding)
+        return b"".join(parts)  # type: ignore[arg-type]
+    return "".join(parts)  # type: ignore[arg-type]
+
+
+def write_iter(
+    layout: LayoutDefinition,
+    records: Iterable[Record],
+    *,
+    entity: EntityModel | None = None,
+    entities: dict[str, EntityModel] | None = None,
+    encode: bool = True,
+) -> Iterator[bytes | str]:
+    """Stream ``records`` into ``layout``'s file format, one line at a time.
+
+    Yields each line with its terminator: ``bytes`` in the layout's encoding,
+    or ``str`` when ``encode=False``. Records are consumed lazily, one at a
+    time. Joined, the lines are exactly what :func:`write` returns (an empty
+    file yields nothing, where :func:`write` may return a lone BOM).
+    """
+    for written in write_lines(layout, records, entity=entity, entities=entities, encode=encode):
+        yield written.line
+
+
+def write_lines(
+    layout: LayoutDefinition,
+    records: Iterable[Record],
+    *,
+    entity: EntityModel | None = None,
+    entities: dict[str, EntityModel] | None = None,
+    encode: bool = True,
+) -> Iterator[WrittenLine]:
+    """Like :func:`write_iter`, but yields :class:`WrittenLine` with provenance.
+
+    Layout problems that need no records (a multi-record layout without a
+    ``data`` record type) raise here; problems with a record raise when the
+    iterator reaches it.
     """
     writer = _Writer(layout, entity=entity, entities=entities)
-    result = writer.run(records)
-    # Fixed-width output is assembled in bytes (offsets/widths are byte
-    # positions); delimited output is text from the csv writer.
-    if isinstance(result, bytes):
-        return result if encode else result.decode(layout.format.encoding)
-    return result.encode(layout.format.encoding) if encode else result
+    return writer.iter_lines(records, encode=encode)
 
 
 def _type_map(entity: EntityModel | None) -> dict[str, str]:
@@ -71,66 +162,116 @@ class _Writer:
         if entity is not None:
             self._entity_models.setdefault(entity.name, entity)
         self._default_types = _type_map(entity)
+        self._data_types: list[RecordType] = []
 
     def _types_for(self, entity_name: str | None) -> dict[str, str]:
         if entity_name and entity_name in self._entity_models:
             return _type_map(self._entity_models[entity_name])
         return self._default_types
 
-    def run(self, records: list[dict[str, Any]]) -> bytes | str:
+    # -- streaming engine ------------------------------------------------
+
+    def iter_lines(self, records: Iterable[Record], *, encode: bool) -> Iterator[WrittenLine]:
+        """Validate the layout, then return a lazy line generator."""
         if self.layout.is_multi_record:
-            return self._run_multi(records)
-        return self._run_single(records)
+            data_types = [rt for rt in self.layout.records if rt.kind == "data"]
+            if not data_types:
+                raise LayoutConfigError("multi-record layout has no 'data' record type")
+            self._data_types = data_types
+        return self._generate(records, encode)
+
+    def _generate(self, records: Iterable[Record], encode: bool) -> Iterator[WrittenLine]:
+        render = _LineRenderer(self.fmt, encode)
+        if self.layout.is_multi_record:
+            raw = self._iter_multi(records)
+        else:
+            raw = self._iter_single(records)
+        for kind, rt_code, entity_name, index, cells_or_line in raw:
+            yield WrittenLine(
+                line=render(cells_or_line),
+                kind=kind,
+                record_type=rt_code,
+                entity=entity_name,
+                index=index,
+            )
+
+    def _render(
+        self, mapping: list[FieldMapping], values: dict[str, Any], types: dict[str, str]
+    ) -> list[str] | bytes:
+        if self.fmt.is_delimited:
+            return self._delimited_cells(mapping, values, types)
+        return self._fixed_line(mapping, values, types)
 
     # -- single record type ---------------------------------------------
 
-    def _run_single(self, records: list[dict[str, Any]]) -> bytes | str:
+    def _iter_single(self, records: Iterable[Record]):
         mapping = self.layout.mapping
         types = self._default_types
-        if self.fmt.is_delimited:
-            rows: list[list[str]] = []
-            if self.fmt.has_header:
-                rows.append(self._header_row(mapping))
-            for rec in records:
-                rows.append(self._delimited_cells(mapping, rec, types))
-            return self._emit_delimited(rows)
-        lines = [self._fixed_line(mapping, rec, types) for rec in records]
-        return self._join_fixed(lines)
+        entity_name = self.layout.entity
+        if self.fmt.is_delimited and self.fmt.has_header:
+            yield "columns", None, entity_name, None, self._header_row(mapping)
+        for index, rec in enumerate(records):
+            values = self._single_values(rec)
+            yield "data", None, entity_name, index, self._render(mapping, values, types)
+
+    def _single_values(self, rec: Record) -> dict[str, Any]:
+        if not isinstance(rec, LayoutRecord):
+            return rec
+        if rec.record_type not in (None, self.layout.entity):
+            raise LayoutConfigError(
+                f"layout '{self.layout.name}' has one record type; cannot write a record "
+                f"tagged {rec.record_type!r}"
+            )
+        return rec.values
 
     # -- multi record type ----------------------------------------------
 
-    def _run_multi(self, records: list[dict[str, Any]]) -> bytes | str:
-        data_rt = self._record_type("data")
-        if data_rt is None:
-            raise LayoutConfigError("multi-record layout has no 'data' record type")
-
-        emitted_rows: list[list[str]] = []
-        emitted_lines: list[bytes] = []
-
-        def emit(mapping: list[FieldMapping], values: dict[str, Any], entity_name: str | None):
-            types = self._types_for(entity_name)
-            if self.fmt.is_delimited:
-                emitted_rows.append(self._delimited_cells(mapping, values, types))
-            else:
-                emitted_lines.append(self._fixed_line(mapping, values, types))
+    def _iter_multi(self, records: Iterable[Record]):
+        def line(rt: RecordType, values: dict[str, Any], index: int | None):
+            return (
+                rt.kind,
+                rt.type_code,
+                rt.entity or self.layout.entity,
+                index,
+                self._render(rt.mapping, values, self._types_for(rt.entity)),
+            )
 
         for rt in self.layout.records:
             if rt.kind == "header":
-                emit(rt.mapping, {}, rt.entity)
+                yield line(rt, {}, None)
 
-        for rec in records:
-            emit(data_rt.mapping, rec, data_rt.entity)
+        count = 0
+        for index, rec in enumerate(records):
+            rt, values = self._data_type_for(rec)
+            yield line(rt, values, index)
+            count += 1
 
         for rt in self.layout.records:
             if rt.kind == "trailer":
                 values: dict[str, Any] = {}
                 if rt.record_count_field:
-                    values[rt.record_count_field] = len(records)
-                emit(rt.mapping, values, rt.entity)
+                    values[rt.record_count_field] = count
+                yield line(rt, values, None)
 
-        if self.fmt.is_delimited:
-            return self._emit_delimited(emitted_rows)
-        return self._join_fixed(emitted_lines)
+    def _data_type_for(self, rec: Record) -> tuple[RecordType, dict[str, Any]]:
+        if not isinstance(rec, LayoutRecord):
+            return self._data_types[0], rec
+        if rec.record_type is None:
+            return self._data_types[0], rec.values
+        by_code = [rt for rt in self._data_types if rt.type_code == rec.record_type]
+        if by_code:
+            return by_code[0], rec.values
+        by_entity = [rt for rt in self._data_types if rt.entity == rec.record_type]
+        if len(by_entity) == 1:
+            return by_entity[0], rec.values
+        if len(by_entity) > 1:
+            raise LayoutConfigError(
+                f"layout '{self.layout.name}': entity {rec.record_type!r} has several data "
+                "record types; tag the record with its type code"
+            )
+        raise LayoutConfigError(
+            f"layout '{self.layout.name}' has no data record type {rec.record_type!r}"
+        )
 
     # -- cell rendering --------------------------------------------------
 
@@ -253,27 +394,41 @@ class _Writer:
                 end = max(end, (m.source.offset or 0) + (m.source.width or 0))
         return end
 
-    # -- emit ------------------------------------------------------------
 
-    def _emit_delimited(self, rows: list[list[str]]) -> str:
-        out = io.StringIO()
-        kwargs: dict[str, Any] = {
-            "delimiter": self.fmt.delimiter,
-            "quotechar": self.fmt.quote,
-            "lineterminator": self.fmt.line_terminator,
-        }
-        if self.fmt.escape:
-            kwargs["escapechar"] = self.fmt.escape
-            kwargs["doublequote"] = False
-        csv.writer(out, **kwargs).writerows(rows)
-        return out.getvalue()
+class _LineRenderer:
+    """Turns one rendered row into one output line, keeping codec state.
 
-    def _join_fixed(self, lines: list[bytes]) -> bytes:
-        term = self.fmt.line_terminator.encode(self.fmt.encoding)
-        return b"".join(line + term for line in lines)
+    Delimited rows go through one ``csv.writer`` (same dialect as a whole-file
+    write) and, when encoding, one incremental encoder, so a BOM is written once
+    and the joined lines equal a single whole-file encode. Fixed-width lines are
+    already bytes; with ``encode=False`` they go through one incremental decoder.
+    """
 
-    def _record_type(self, kind: str) -> RecordType | None:
-        for rt in self.layout.records:
-            if rt.kind == kind:
-                return rt
-        return None
+    def __init__(self, fmt, encode: bool):
+        self.fmt = fmt
+        self.encode = encode
+        self._term = fmt.line_terminator.encode(fmt.encoding)
+        if fmt.is_delimited:
+            self._buf = io.StringIO()
+            kwargs: dict[str, Any] = {
+                "delimiter": fmt.delimiter,
+                "quotechar": fmt.quote,
+                "lineterminator": fmt.line_terminator,
+            }
+            if fmt.escape:
+                kwargs["escapechar"] = fmt.escape
+                kwargs["doublequote"] = False
+            self._csv = csv.writer(self._buf, **kwargs)
+            self._encoder = codecs.getincrementalencoder(fmt.encoding)() if encode else None
+        else:
+            self._decoder = None if encode else codecs.getincrementaldecoder(fmt.encoding)()
+
+    def __call__(self, row: list[str] | bytes) -> bytes | str:
+        if self.fmt.is_delimited:
+            self._buf.seek(0)
+            self._buf.truncate(0)
+            self._csv.writerow(row)
+            text = self._buf.getvalue()
+            return self._encoder.encode(text) if self._encoder else text
+        line = row + self._term  # type: ignore[operator]
+        return self._decoder.decode(line) if self._decoder else line

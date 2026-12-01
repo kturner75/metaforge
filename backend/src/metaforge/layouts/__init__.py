@@ -12,6 +12,11 @@ fixed-width) maps to and from entity values. It works both directions:
     result = read(layout, csv_bytes, entity=contact_model)   # file -> records
     out = write(layout, result.data, entity=contact_model)   # records -> file
 
+    for line in write_iter(layout, rows, entity=contact_model):  # stream a large file
+        sink.write(line)
+
+    loader = LayoutLoader.from_documents(rows_from_db)   # layouts kept as data
+
 Reads carry exact provenance (row / column / byte offset) and fail loudly on
 drift. Transforms are declarative and bidirectional, with an expression-DSL
 escape hatch for edge cases.
@@ -44,7 +49,7 @@ from metaforge.layouts.types import (
     TransformError,
     TransformStep,
 )
-from metaforge.layouts.writer import write
+from metaforge.layouts.writer import LayoutRecord, WrittenLine, write, write_iter, write_lines
 
 __all__ = [
     # Loader
@@ -53,6 +58,10 @@ __all__ = [
     # Engine
     "read",
     "write",
+    "write_iter",
+    "write_lines",
+    "LayoutRecord",
+    "WrittenLine",
     # Transforms
     "TRANSFORMS",
     "TransformSpec",

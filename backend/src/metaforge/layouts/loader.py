@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -28,19 +30,49 @@ class LayoutLoader:
     ``reload`` / ``get_layout`` / ``list_layouts``.
     """
 
-    def __init__(self, layouts_path: Path):
-        self.layouts_path = layouts_path
+    def __init__(
+        self,
+        layouts_path: Path | str | None = None,
+        *,
+        _documents: list[dict[str, Any]] | None = None,
+    ):
+        if layouts_path is None and _documents is None:
+            raise ValueError("LayoutLoader needs layouts_path (or use from_documents)")
+        self.layouts_path = Path(layouts_path) if layouts_path is not None else None
+        self._documents = _documents
         self.layouts: dict[str, LayoutDefinition] = {}
 
+    @classmethod
+    def from_documents(cls, documents: Iterable[dict[str, Any]]) -> LayoutLoader:
+        """Load layout documents in the same shape as the YAML files.
+
+        For hosts that keep layouts elsewhere (database rows, say). Matches
+        :meth:`MetadataLoader.from_documents
+        <metaforge.metadata.loader.MetadataLoader.from_documents>`: the documents
+        are copied, so later changes to them don't leak into the loader, and
+        :meth:`reload` re-parses that snapshot. As with a directory, a later
+        document with the same ``layout`` name replaces an earlier one.
+        """
+        loader = cls(_documents=copy.deepcopy(list(documents)))
+        loader.load_all()
+        return loader
+
     def load_all(self) -> None:
-        if not self.layouts_path.exists():
-            return
-        for yaml_file in sorted(self.layouts_path.glob("*.yaml")):
-            with open(yaml_file) as f:
-                data = yaml.safe_load(f)
+        for data in self._iter_documents():
             if data and "layout" in data:
                 layout = parse_layout(data)
                 self.layouts[layout.name] = layout
+
+    def _iter_documents(self) -> Iterable[dict[str, Any]]:
+        if self._documents is not None:
+            # parse_layout doesn't mutate, but copy anyway so a reload is clean.
+            yield from copy.deepcopy(self._documents)
+            return
+        if self.layouts_path is None or not self.layouts_path.exists():
+            return
+        for yaml_file in sorted(self.layouts_path.glob("*.yaml")):
+            with open(yaml_file) as f:
+                yield yaml.safe_load(f)
 
     def reload(self) -> None:
         self.layouts.clear()

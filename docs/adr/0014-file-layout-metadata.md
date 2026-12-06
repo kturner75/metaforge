@@ -52,6 +52,19 @@ pipeline (reverse order), and reassembles the layout (including header/trailer
 records and a computed trailer count). For a layout using only invertible
 transforms, `read(write(records)) == records`.
 
+**Streaming (MF-024 addendum).** `write_iter()` streams the same output one line
+at a time from any iterable of records, so a large export never sits in memory;
+`write()` is now the join of `write_iter()`, so the two can't drift. Delimited
+rows share one csv writer and one incremental encoder (a BOM is written once).
+`write_lines()` yields each line with its kind, record type, entity and input
+position, for callers that keep line provenance (mfgen's export sidecar). A
+multi-record layout may have several `data` record types (a parent record
+followed by its children); a record wrapped in `LayoutRecord(values,
+record_type)` picks its type by type code (or entity name, when unique), and a
+plain dict keeps going to the first data type. The trailer count covers all data
+records. `LayoutLoader.from_documents()` loads layouts kept as data (database
+rows) in the same shape as the YAML, matching `MetadataLoader.from_documents()`.
+
 ### Transforms (open question 1 & 2 resolved)
 Transforms are **declarative and bidirectional** — a fixed registry of named,
 parameterized steps, each with an `apply` (read) and `invert` (write):

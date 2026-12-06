@@ -1,0 +1,36 @@
+# Tag main with the package version (backend/pyproject.toml) whenever that
+# version has no tag yet. mfgen and Engram install MetaForge from these tags,
+# so bumping the version in a merged PR is all a release takes.
+name: Tag release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag the version if it is new
+        run: |
+          version=$(sed -nE 's/^version = "([^"]+)"/\1/p' backend/pyproject.toml | head -n1)
+          if [ -z "$version" ]; then
+            echo "No version found in backend/pyproject.toml" >&2
+            exit 1
+          fi
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "$tag already exists; nothing to do."
+            exit 0
+          fi
+          git tag "$tag" "$GITHUB_SHA"
+          git push origin "$tag"
+          echo "Pushed $tag at $GITHUB_SHA"

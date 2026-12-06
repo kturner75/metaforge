@@ -26,6 +26,10 @@ Two different things are being called "workflow" here:
 
 The second kind is where requirements diverge from one app to the next. PMADS's routing alone has three strategies, dynamic approver resolution, delegation, per-record route edits and rollback, and none of it lines up with how Engram assigns and finalizes slices. A single generic engine would either be too weak for both or become a BPMN-sized product of its own.
 
+### Terminology
+
+In this ADR, a **lifecycle** is a state machine declared on an entity. That is a different thing from the *save lifecycle* of ADR-0003 and ADR-0009 (defaults, validation, hooks, persist), which the code implements as `EntityLifecycle`. A transition runs through the save lifecycle when it persists. The implementation should name its classes so the two are not confused (for example `StateLifecycle` or `TransitionService`, not another `*Lifecycle` beside `EntityLifecycle`).
+
 ## Decision
 
 ### 1. MetaForge owns entity lifecycles, as metadata
@@ -38,7 +42,7 @@ An entity can declare one or more named lifecycles. A lifecycle names the status
 - a validation ruleset that must pass (ADR-0001)
 - `effects` that run as hooks (ADR-0009)
 
-Illustrative shape (the exact schema is left to the implementation design):
+Illustrative shape (the exact schema is left to the implementation design). `roles` uses the ADR-0010 hierarchy, and record-relative actors such as "the task's preparer" are expressed as guards over `context`; whether lifecycles need named record-relative actors is a question for the implementation design. The approval guard uses the server-only `count()` function from ADR-0002, which has no collection predicates such as `all()`:
 
 ```yaml
 lifecycles:
@@ -50,12 +54,13 @@ lifecycles:
       - name: submit
         from: draft
         to: submitted
-        roles: [preparer]
+        roles: [user]
+        guard: "preparedBy == context.userId"
       - name: approve
         from: submitted
         to: approved
-        roles: [approver]
-        guard: "all(steps, s => s.status == 'approved')"
+        roles: [manager]
+        guard: "count('ApprovalStep', {'taskId': id, 'status': 'pending'}) == 0"
         effects: [notifyPreparer]
 ```
 

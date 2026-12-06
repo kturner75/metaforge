@@ -27,6 +27,11 @@ npm test                     # Run tests
 npm run lint                 # Lint
 ```
 
+## Releases
+Bump `version` in `backend/pyproject.toml` (and `__version__` in `metaforge/__init__.py`) in a PR.
+When it merges, `.github/workflows/tag-release.yml` pushes the matching `vX.Y.Z` tag, which mfgen
+and Engram pin. No manual tagging.
+
 ## Tech Stack
 
 - **Backend**: Python 3.12+, FastAPI, SQLAlchemy (SQLite for dev, PostgreSQL for prod)

@@ -57,7 +57,7 @@ MetaForge organizes configuration into layers, each with a different authoring c
 **Layer 4 — AI-Driven Configuration** (planned)
 - Agent skills that generate Layer 3 configs from natural language
 - Business rule-aware data analysis and recommendations
-- Composable agent workflows for multi-step processes
+- Lifecycle-aware agents that fire entity transitions on a user's behalf (ADR-0019)
 - Exposed via MCP (Model Context Protocol) for external agent access
 
 Each layer builds on the one below. Layer 2 references Layer 1 schemas. Layer 3 overrides Layer 2 defaults. Layer 4 produces Layer 3 configs using Layer 1 context.
@@ -203,44 +203,18 @@ This is possible because MetaForge's metadata doesn't just describe data structu
 - **Cross-entity analysis**: "Show me companies with more than 10 active contacts" — join-aware queries guided by relation metadata
 - **External data integration**: Composing MetaForge's MCP tools with external data source MCP servers for cross-system analysis
 
-### Composable Agent Workflows
+### Entity Lifecycles — State as Metadata
 
-The most ambitious AI capability: metadata-driven workflow orchestration that composes skills and agents into multi-step business processes.
+Records in business apps move through states: a task is drafted, submitted and approved; a campaign is opened, worked and finalized. MetaForge treats that lifecycle as entity metadata, next to fields and validation rules ([ADR-0019](adr/0019-entity-lifecycles-not-workflows.md)):
 
-**Mental model — three levels of composition:**
+- An entity declares one or more named lifecycles: the status field each one controls, its states, and its transitions.
+- A transition says who may fire it (roles, and whether a user, the system or an agent), what must be true first (a guard in the expression DSL, plus a validation ruleset), and what runs after (hooks).
+- A lifecycle field changes only through a transition, and every transition is written to an append-only log the framework owns.
+- The API and MCP expose which transitions an actor can fire on a record right now, so an agent or a UI never guesses.
 
-**Skills** (atomic operations): query data, create a view, evaluate rules, send a notification, update a record.
+**What MetaForge deliberately leaves out:** workflow orchestration. Approval routing, step sequencing, timers and escalation, and multi-agent pipelines differ too much from one app to the next for a single engine to serve them well. A real example is per-record approval routes with parallel and sequential strategies, delegation, and route edits at runtime. Apps build their workflows as domain code and domain entities on top of lifecycles, hooks and the transition log. MetaForge's job is to make that reliable: agents know what entities exist, which fields are valid, which rules apply, and which transitions are possible.
 
-**Agents** (skill + reasoning bundles): A "Funding Agent" combines query + rule evaluation + recommendation. A "Dashboard Builder" combines metadata inspection + view creation. An "Approval Agent" checks conditions and routes decisions.
-
-**Workflows** (agent orchestration): A "Fund a Task" workflow chains Funding Agent (recommend) → User (select) → Approval Agent (route) → System (apply). Each step is an agent invocation with defined inputs, outputs, and transition conditions.
-
-**The metadata-driven pattern applies here too.** Just as entity definitions are metadata and view configurations are metadata, workflow definitions could be metadata:
-
-```yaml
-workflow:
-  name: Fund Task
-  trigger: manual
-  steps:
-    - agent: funding-recommender
-      input: { taskId: "{{trigger.taskId}}" }
-      output: recommendations
-    - type: user-decision
-      prompt: "Select a funding source"
-      options: "{{steps.0.recommendations}}"
-      output: selectedFunding
-    - agent: approval-router
-      input: { funding: "{{steps.1.selectedFunding}}" }
-      output: approval
-    - type: conditional
-      condition: "{{steps.2.approval.approved}}"
-      onTrue: apply-funding
-      onFalse: notify-rejection
-```
-
-**Implementation approach:** Start concrete, generalize later. Build 2-3 real workflows as agent loops using existing tools (Claude Agent SDK + MetaForge MCP). Let the patterns for data flow, human-in-the-loop, and error handling emerge from real use cases. Then extract those patterns into a metadata-driven workflow definition schema.
-
-This area is evolving rapidly in the broader AI ecosystem. MetaForge's advantage is that its metadata layer provides the structured context that makes agent workflows reliable rather than brittle — agents know what entities exist, what fields are valid, what rules apply, and what actions are possible.
+A shared orchestration layer will be considered only if several apps built this way turn out to need the same thing.
 
 ## Design Principles
 
@@ -281,5 +255,5 @@ These principles guide architectural decisions across the framework:
 ### Planned
 - Embedded AI agent for in-app natural language interaction
 - AI-assisted data analysis with rule-aware reasoning
-- Composable agent workflow definitions
+- Entity lifecycle metadata (ADR-0019, MF-012)
 - Config promotion (Layer 3 → Layer 2)

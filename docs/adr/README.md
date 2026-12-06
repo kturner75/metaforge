@@ -24,6 +24,7 @@ This directory contains Architecture Decision Records (ADRs) for MetaForge.
 | [0016](0016-extensions-map-and-descriptions.md) | Namespaced Extensions Map and Descriptions | Proposed |
 | [0017](0017-shared-schema-intake.md) | Shared Schema Intake | Proposed |
 | [0018](0018-record-labels.md) | Record Labels | Proposed |
+| [0019](0019-entity-lifecycles-not-workflows.md) | Entity Lifecycles as Metadata; Workflow Orchestration Stays in the Apps | Accepted |
 
 ## Creating New ADRs
 

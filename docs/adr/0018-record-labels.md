@@ -96,7 +96,7 @@ The cost is that a template label cannot be sorted or filtered in SQL. When an e
 ### 8. A pure rendering function in the light core
 `metaforge.labels.render_label(entity, values, related_labels=...)` takes plain values and returns a string. It does not touch the database, so Engram can label interview records whose values live in its own claim store, and mfgen can label preview rows before they are saved.
 
-The persistence layers feed it in batches: one query per target entity per page, as `{field}_display` already works, never one query per row. Parent tokens nest at most three levels deep, which covers plan → plan year → enrollment. The loader rejects a template cycle (A's label uses B, B's uses A) and any token that names no field.
+The persistence layers feed it in batches: one query per target entity per page, as `{field}_display` already works, never one query per row. Parent tokens nest at most three levels deep, which covers plan → plan year → enrollment. The loader rejects a template cycle (A's label uses B, B's uses A) and any token that names no field. A token that names a relation to the entity itself (`{parentLineId}` on InvoiceLine) is a cycle under that rule and is rejected too; a nested type puts its owner in its label instead (`{invoiceId} › {sku}`), as Engram ADR-0018 settles for self-links.
 
 The API adds `_label` to each row and `{field}_label` for each relation field only when a query asks for labels, so existing responses don't change and queries that don't need labels skip the parent lookups. The frontend's `getRecordLabel()` reads `_label` first and keeps its current single-field logic as the fallback.
 

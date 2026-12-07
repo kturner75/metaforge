@@ -32,6 +32,7 @@ from typing import Any
 
 from metaforge.core.types import get_storage_type
 from metaforge.metadata.loader import EntityModel
+from metaforge.persistence.cascade import chunks, plan_delete
 from metaforge.persistence.sequences import SequenceService
 
 
@@ -348,106 +349,77 @@ class PostgreSQLAdapter:
         id: str,
         metadata_loader: Any,
     ) -> list[str]:
-        """Handle onDelete behavior for relations pointing to this entity."""
-        errors: list[str] = []
+        """Run the onDelete rules of everything that points at this record.
 
-        for other_entity_name in metadata_loader.list_entities():
-            other_entity = metadata_loader.get_entity(other_entity_name)
-            if not other_entity:
-                continue
+        Cascades go all the way down (a cascaded child's own rules run too),
+        with a guard against loops; see ``persistence/cascade.py``. Restrict
+        and required-setNull rules are checked against the records that
+        survive the delete, before anything changes, so a blocked delete
+        leaves the database as it was. Nothing is committed here: the caller
+        deletes the record itself and commits.
 
-            for field in other_entity.fields:
-                if field.type != "relation" or not field.relation:
-                    continue
-                if field.relation.entity != entity.name:
-                    continue
+        Returns:
+            List of error messages (empty if delete can proceed)
+        """
+        if not self.conn:
+            raise RuntimeError("Database not connected")
 
-                on_delete = field.relation.on_delete
-                child_count = self._count_referencing_records(
-                    other_entity, field.name, id
+        plan = plan_delete(entity, id, metadata_loader, self._select_referencing_ids)
+        if plan.errors:
+            return plan.errors
+
+        for other, fk_field, ids in plan.nullify:
+            self._nullify_ids(other, fk_field, ids)
+        for other, ids in reversed(plan.deletes):
+            self._delete_ids(other, ids)
+        return []
+
+    def _select_referencing_ids(
+        self, entity: EntityModel, fk_field: str, values: list[Any]
+    ) -> list[Any]:
+        """Primary keys of the rows whose ``fk_field`` is one of ``values``."""
+        if not self.conn or not values:
+            return []
+
+        table_name = self._table_name(entity.name)
+        pk = entity.primary_key
+        found: list[Any] = []
+        try:
+            for batch in chunks(values):
+                marks = ", ".join("%s" for _ in batch)
+                sql = (
+                    f"SELECT {_col(pk)} FROM {table_name}"
+                    f" WHERE {_col(fk_field)} IN ({marks})"
                 )
-
-                if child_count == 0:
-                    continue
-
-                if on_delete == "restrict":
-                    errors.append(
-                        f"Cannot delete: {child_count} {other_entity.plural_name} "
-                        f"reference this {entity.name}"
-                    )
-
-                elif on_delete == "cascade":
-                    self._delete_referencing_records(other_entity, field.name, id)
-
-                elif on_delete == "setNull":
-                    if field.validation.required:
-                        errors.append(
-                            f"Cannot delete: {other_entity.name}.{field.name} "
-                            f"is required and cannot be set to null"
-                        )
-                    else:
-                        self._nullify_referencing_records(other_entity, field.name, id)
-
-        return errors
-
-    def _count_referencing_records(
-        self, entity: EntityModel, fk_field: str, fk_value: str
-    ) -> int:
-        """Count records referencing a specific FK value."""
-        if not self.conn:
-            return 0
-
-        table_name = self._table_name(entity.name)
-        sql = f"SELECT COUNT(*) FROM {table_name} WHERE {_col(fk_field)} = %s"
-
-        try:
-            result = self.conn.execute(sql, [fk_value]).fetchone()
-            # psycopg dict_row returns a dict; COUNT(*) key is "count"
-            if result is None:
-                return 0
-            if isinstance(result, dict):
-                return list(result.values())[0]
-            return result[0]
+                for row in self.conn.execute(sql, batch).fetchall():
+                    # dict_row gives a dict keyed by column name
+                    found.append(next(iter(row.values())) if isinstance(row, dict) else row[0])
         except Exception:
-            return 0
+            # Same tolerance as before MF-028: a missing table means nothing refers.
+            return []
+        return found
 
-    def _delete_referencing_records(
-        self, entity: EntityModel, fk_field: str, fk_value: str
-    ) -> int:
-        """Delete all records referencing a specific FK value."""
-        if not self.conn:
-            return 0
-
+    def _delete_ids(self, entity: EntityModel, ids: list[Any]) -> None:
+        """Delete rows by primary key, without committing."""
         table_name = self._table_name(entity.name)
-        sql = f"DELETE FROM {table_name} WHERE {_col(fk_field)} = %s"
+        pk = entity.primary_key
+        for batch in chunks(ids):
+            marks = ", ".join("%s" for _ in batch)
+            self.conn.execute(
+                f"DELETE FROM {table_name} WHERE {_col(pk)} IN ({marks})", batch
+            )
 
-        try:
-            cursor = self.conn.execute(sql, [fk_value])
-            self.conn.commit()
-            return cursor.rowcount
-        except Exception:
-            return 0
-
-    def _nullify_referencing_records(
-        self, entity: EntityModel, fk_field: str, fk_value: str
-    ) -> int:
-        """Set FK to null for all records referencing a specific value."""
-        if not self.conn:
-            return 0
-
+    def _nullify_ids(self, entity: EntityModel, fk_field: str, ids: list[Any]) -> None:
+        """Set ``fk_field`` to null on rows by primary key, without committing."""
         table_name = self._table_name(entity.name)
-        sql = (
-            f"UPDATE {table_name}"
-            f" SET {_col(fk_field)} = NULL"
-            f" WHERE {_col(fk_field)} = %s"
-        )
-
-        try:
-            cursor = self.conn.execute(sql, [fk_value])
-            self.conn.commit()
-            return cursor.rowcount
-        except Exception:
-            return 0
+        pk = entity.primary_key
+        for batch in chunks(ids):
+            marks = ", ".join("%s" for _ in batch)
+            self.conn.execute(
+                f"UPDATE {table_name} SET {_col(fk_field)} = NULL"
+                f" WHERE {_col(pk)} IN ({marks})",
+                batch,
+            )
 
     # ------------------------------------------------------------------
     # Query

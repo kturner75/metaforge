@@ -422,6 +422,15 @@ class MetadataLoader:
                 display_field=relation_data.get("displayField", "name"),
                 on_delete=relation_data.get("onDelete", "restrict"),
             )
+            # A required pointer to its own kind can never be filled for the
+            # first record (MF-028, Engram ADR-0018 §4.2).
+            if entity_name and relation.entity == entity_name and validation.required:
+                raise ValueError(
+                    f"field '{entity_name}.{name}': a relation to {entity_name} itself "
+                    "can't be required, because the first record could never be saved "
+                    "(it would have no other record to point at). Make it optional; "
+                    "a top-level record leaves it empty."
+                )
 
         # Parse field-level permissions (optional)
         perm_data = data.get("permissions")

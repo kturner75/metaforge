@@ -503,7 +503,15 @@ def _field(
     validation: dict = {}
     if "auto" not in fd and not fd.get("readOnly"):
         if col.not_null and not (is_pk and single_pk):
-            validation["required"] = True
+            if target is not None and target == entities.get(table.name.lower()):
+                # A required pointer to its own kind can never be filled for the
+                # first record, and the loader rejects it (MF-028).
+                notes.append(
+                    f"{table.name}.{col.name}: NOT NULL key to its own table kept optional; "
+                    "the first record could never be saved if it were required"
+                )
+            else:
+                validation["required"] = True
         if fd["type"] in ("string", "name", "description", "email", "phone", "url", "address"):
             if (length := _max_length(col)) is not None:
                 validation["maxLength"] = length

@@ -11,6 +11,12 @@ from typing import Any
 from fastmcp import FastMCP
 
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
+from metaforge.metadata.status import (
+    primary_status_field,
+    resolve_sort,
+    serialize_options,
+    serialize_status,
+)
 from metaforge.validation import Operation
 from metaforge.views.types import (
     ConfigScope,
@@ -84,7 +90,8 @@ def _serialize_field(field) -> dict[str, Any]:
             "maxLength": field.validation.max_length,
             "pattern": field.validation.pattern,
         },
-        "options": field.options,
+        "options": serialize_options(field.options),
+        "status": serialize_status(field),
         "relation": {
             "entity": field.relation.entity,
             "displayField": field.relation.display_field,
@@ -160,6 +167,7 @@ def get_entity_metadata(entity: str) -> dict[str, Any]:
         "description": entity_model.description,
         "primaryKey": entity_model.primary_key,
         "scope": entity_model.scope,
+        "statusField": primary.name if (primary := primary_status_field(entity_model)) else None,
         "fields": fields,
         "extensions": entity_model.extensions,
     }
@@ -175,7 +183,7 @@ def query_records(
     entity: str,
     fields: list[str] | None = None,
     filter: dict[str, Any] | None = None,
-    sort: list[dict[str, str]] | None = None,
+    sort: list[dict[str, Any]] | None = None,
     limit: int = 25,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -187,7 +195,8 @@ def query_records(
         entity: Entity name (e.g. "Contact", "Company").
         fields: Optional list of field names to return. None returns all fields.
         filter: Optional filter. See server instructions for format.
-        sort: Optional sort. Format: [{"field": "name", "direction": "asc"}]
+        sort: Optional sort. Format: [{"field": "name", "direction": "asc"}].
+            Add "by": "actionOrder" to sort a status picklist in needs-action order.
         limit: Max records to return (default 25).
         offset: Number of records to skip for pagination.
     """
@@ -198,6 +207,11 @@ def query_records(
 
     user_context = get_mcp_user_context()
     effective_filter = _apply_tenant_filter(entity_model, user_context, filter)
+
+    try:
+        sort = resolve_sort(entity_model, sort)
+    except ValueError as e:
+        return {"error": str(e)}
 
     adapter = _resolve_adapter(svc, entity_model)
     result = adapter.query(

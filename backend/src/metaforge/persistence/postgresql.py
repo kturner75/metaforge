@@ -32,6 +32,7 @@ from typing import Any
 
 from metaforge.core.types import get_storage_type
 from metaforge.metadata.loader import EntityModel
+from metaforge.metadata.status import rank_case
 from metaforge.persistence.cascade import chunks, plan_delete
 from metaforge.persistence.sequences import SequenceService
 
@@ -464,11 +465,17 @@ class PostgreSQLAdapter:
 
         # ORDER BY clause
         order_clause = ""
+        order_values: list[Any] = []
         if sort:
             order_parts = []
             for s in sort:
                 direction = "DESC" if s.get("direction") == "desc" else "ASC"
-                order_parts.append(f"{_col(s['field'])} {direction}")
+                if "rank" in s:  # needs-action order (ADR-0021), from resolve_sort()
+                    case_sql, case_values = rank_case(_col(s["field"]), s["rank"], "%s")
+                    order_parts.append(f"{case_sql} {direction}")
+                    order_values.extend(case_values)
+                else:
+                    order_parts.append(f"{_col(s['field'])} {direction}")
             order_clause = f" ORDER BY {', '.join(order_parts)}"
 
         # Pagination
@@ -480,7 +487,7 @@ class PostgreSQLAdapter:
             f"SELECT {select_fields} FROM {table_name}"
             f"{where_clause}{order_clause}{limit_clause}"
         )
-        cursor = self.conn.execute(sql, where_values)
+        cursor = self.conn.execute(sql, where_values + order_values)
         rows = [dict(row) for row in cursor.fetchall()]
 
         # Get total count

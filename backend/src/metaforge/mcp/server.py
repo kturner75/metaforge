@@ -11,6 +11,7 @@ from typing import Any
 from fastmcp import FastMCP
 
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
+from metaforge.metadata.loader import is_tenant_filtered
 from metaforge.metadata.status import (
     primary_status_field,
     resolve_sort,
@@ -106,7 +107,7 @@ def _apply_tenant_filter(
     entity_model, user_context, filter: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     """Inject tenant filter for tenant-scoped entities."""
-    if entity_model.scope != "tenant" or not user_context or not user_context.tenant_id:
+    if not is_tenant_filtered(entity_model) or not user_context or not user_context.tenant_id:
         return filter
 
     tenant_condition = {

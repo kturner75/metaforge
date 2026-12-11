@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from metaforge.metadata.loader import EntityModel, MetadataLoader
+from metaforge.metadata.loader import EntityModel, MetadataLoader, is_tenant_filtered
 from metaforge.metadata.status import (
     primary_status_field,
     resolve_sort,
@@ -1163,7 +1163,7 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
 
     # Apply tenant filtering for tenant-scoped entities
     effective_filter = query.filter
-    if entity_model.scope == "tenant" and user_context and user_context.tenant_id:
+    if is_tenant_filtered(entity_model) and user_context and user_context.tenant_id:
         tenant_condition = {
             "field": "tenantId",
             "operator": "eq",
@@ -1248,7 +1248,7 @@ async def aggregate_entity(
 
     # Apply tenant filtering for tenant-scoped entities
     effective_filter = request.filter
-    if entity_model.scope == "tenant" and user_context and user_context.tenant_id:
+    if is_tenant_filtered(entity_model) and user_context and user_context.tenant_id:
         tenant_condition = {
             "field": "tenantId",
             "operator": "eq",

@@ -160,6 +160,16 @@ class EntityModel:
         return self.extensions.get(namespace, {})
 
 
+def is_tenant_filtered(entity: EntityModel) -> bool:
+    """Whether reads of this entity are limited to the caller's tenant.
+
+    Only a tenant-scoped entity with a ``tenantId`` field can be: an entity that
+    leaves out the field (a sandbox draft, say) has no column to filter on, and
+    filtering on it anyway fails every query. Writes already skip it the same way.
+    """
+    return entity.scope == "tenant" and any(f.name == "tenantId" for f in entity.fields)
+
+
 class MetadataLoader:
     """Loads entity and block definitions from YAML files or documents.
 

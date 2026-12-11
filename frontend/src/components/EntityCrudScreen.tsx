@@ -290,6 +290,21 @@ export function EntityCrudScreen() {
     return [listCrumb]
   }, [mode, screenName, pluralName, displayName, baseUrl, id, recordLabel])
 
+  // Every hook sits above the early returns below. A hook after them runs on some renders
+  // and not others, and React then unmounts the whole app (the blank dashboard screen).
+  const isDraft = metadata?.isDraft ?? false
+
+  const handleDraftDone = useCallback(
+    (promoted: boolean) => {
+      if (promoted) {
+        navigate(baseUrl, { replace: true })
+      } else {
+        navigate('/', { replace: true })
+      }
+    },
+    [navigate, baseUrl]
+  )
+
   // For unknown screens (no screen YAML and no routeConfig), show error
   if (!screen && !routeConfig) {
     return <div className="error">Screen not found</div>
@@ -320,19 +335,6 @@ export function EntityCrudScreen() {
       </div>
     )
   }
-
-  const isDraft = metadata?.isDraft ?? false
-
-  const handleDraftDone = useCallback(
-    (promoted: boolean) => {
-      if (promoted) {
-        navigate(baseUrl, { replace: true })
-      } else {
-        navigate('/', { replace: true })
-      }
-    },
-    [navigate, baseUrl]
-  )
 
   // --- Entity CRUD screen type ---
   return (

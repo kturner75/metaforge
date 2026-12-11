@@ -45,13 +45,19 @@ fields:
 
   - name: status
     type: picklist
+    status: true            # list views show a status filter (ADR-0021)
     options:
       - value: active
         label: Active
+        tone: success
+        actionOrder: 2
       - value: inactive
         label: Inactive
+        closed: true        # tone defaults to neutral
       - value: lead
         label: Lead
+        tone: info
+        actionOrder: 1      # leads need action first
     default: lead
 
   - name: notes

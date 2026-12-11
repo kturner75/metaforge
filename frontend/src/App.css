@@ -17,6 +17,14 @@
   --brand-strong: #1a4c86;
   --danger: #cc3333;
   --danger-strong: #aa2222;
+
+  /* Status tones (ADR-0021): what a state means; a theme only changes these colors.
+     Each needs 3:1 against --panel, since a dot carries no text (status.test.ts checks). */
+  --tone-neutral: #6b7280;
+  --tone-info: #2361a9;
+  --tone-warning: #b45309;
+  --tone-success: #15803d;
+  --tone-danger: #cc3333;
 }
 
 body {
@@ -508,6 +516,58 @@ button.ghost {
   font-weight: 500;
   background: #e0e0e0;
   color: #333;
+}
+
+/* Status tone dot: neutral is hollow, so "no particular meaning" doesn't read as a state */
+.tone-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.tone-neutral { border: 1px solid var(--tone-neutral); }
+.tone-info { background: var(--tone-info); }
+.tone-warning { background: var(--tone-warning); }
+.tone-success { background: var(--tone-success); }
+.tone-danger { background: var(--tone-danger); }
+
+/* A status badge: the label stays in ink, the dot carries the tone */
+.field-badge.field-badge-tone {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--ink);
+}
+
+/* Status filter above a list (ADR-0021) */
+.status-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.status-filter-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.status-filter-button.pressed,
+.status-filter-button.pressed:hover:not(:disabled) {
+  background: #e9edf3;
+  border-color: var(--muted);
 }
 
 /* Auth */

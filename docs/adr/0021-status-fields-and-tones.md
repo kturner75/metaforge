@@ -74,7 +74,9 @@ Rules, checked at load time:
 - An entity may have more than one status field (ADR-0019 already allows several lifecycles, such as collection status and delivery status). The **first** status field in field order is the entity's *primary* status, which is the one list views use by default.
 - `status` is returned by `GET /api/metadata/{entity}` and by the MCP `get_entity_metadata` tool, with the option properties above, so hosts and agents read the same thing.
 
-**Default behavior.** A query view in the `grid`, `card-list` or `search-list` style whose entity has a primary status with `listFilter` not set to `false` shows the status filter above the list, and, when the view declares no `data.sort`, sorts the list in needs-action order. Kanban, tree and calendar are left out: kanban already groups by a field, and the other two aren't lists of rows.
+**Default behavior.** A query view in the `grid`, `card-list` or `search-list` style whose entity has a primary status with `listFilter` not set to `false` shows the status filter above the list, and, when the view declares no `data.sort`, sorts the list in needs-action order.
+
+**Opt-in styles.** `kanban` and `calendar` views don't show the filter by default, but can turn it on with `styleConfig.statusFilter` (below). On a calendar it limits which events show, and its counts cover the date range on screen. On a kanban board it limits which cards show; when the board is grouped by the same status field, pressing a state leaves just that column. `tree` doesn't take the filter for now: hiding a parent would hide its children, and there is no agreed rule for that yet.
 
 **Override on the view.** A view can turn the filter off, point it at another status field, or hide closed records until someone picks them:
 
@@ -105,7 +107,7 @@ The counts cover the whole result set, not the current page. The frontend gets t
 ## Consequences
 
 ### Positive
-- Any entity with a status field gets the filter and a needs-action sort in every grid, card list and search list, with no screen code.
+- Any entity with a status field gets the filter and a needs-action sort in every grid, card list and search list, with no screen code. Kanban boards and calendars can turn it on with one line.
 - Tones carry meaning instead of colors, so a theme change, a dark mode or a contrast fix happens once, in the theme.
 - Lifecycle states (MF-012) arrive with their presentation already defined.
 - Hosts (Engram, mfgen) and agents read status metadata through the same API and MCP output.

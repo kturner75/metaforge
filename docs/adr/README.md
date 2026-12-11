@@ -26,7 +26,7 @@ This directory contains Architecture Decision Records (ADRs) for MetaForge.
 | [0018](0018-record-labels.md) | Record Labels | Proposed |
 | [0019](0019-entity-lifecycles-not-workflows.md) | Entity Lifecycles as Metadata; Workflow Orchestration Stays in the Apps | Accepted |
 | [0020](0020-deletes-follow-every-rule-all-the-way-down.md) | Deletes Follow Every Relation Rule All the Way Down; a Relation to Its Own Entity Is Never Required | Proposed |
-| [0021](0021-status-fields-and-tones.md) | Status Fields, Tones, and the Status Filter | Proposed |
+| [0021](0021-status-fields-and-tones.md) | Status Fields, Tones, and the Status Filter | Accepted |
 
 ## Creating New ADRs
 

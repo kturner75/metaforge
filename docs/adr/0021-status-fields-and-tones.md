@@ -1,7 +1,7 @@
 # ADR-0021: Status Fields, Tones, and the Status Filter
 
 ## Status
-Proposed
+Accepted (Dec 11, 2026)
 
 ## Context
 
@@ -76,7 +76,7 @@ Rules, checked at load time:
 
 **Default behavior.** A query view in the `grid`, `card-list` or `search-list` style whose entity has a primary status with `listFilter` not set to `false` shows the status filter above the list, and, when the view declares no `data.sort`, sorts the list in needs-action order.
 
-**Opt-in styles.** `kanban` and `calendar` views don't show the filter by default, but can turn it on with `styleConfig.statusFilter` (below). On a calendar it limits which events show, and its counts cover the date range on screen. On a kanban board it limits which cards show; when the board is grouped by the same status field, pressing a state leaves just that column. `tree` doesn't take the filter for now: hiding a parent would hide its children, and there is no agreed rule for that yet.
+**Opt-in styles.** `kanban` and `calendar` views don't show the filter by default, but can turn it on with `styleConfig.statusFilter` (below). On a calendar it limits which events show; its counts cover every record the view loads, not just the month on screen, because the month is the calendar's own state and the counts come from the server. On a kanban board it limits which cards show; when the board is grouped by the same status field, pressing a state leaves just that column. `tree` doesn't take the filter for now: hiding a parent would hide its children, and there is no agreed rule for that yet.
 
 **Override on the view.** A view can turn the filter off, point it at another status field, or hide closed records until someone picks them:
 
@@ -103,6 +103,8 @@ The sort runs on the server, so it holds across pages: a sort spec gains an opti
 MetaForge's filter follows Engram's `StatusFilter` pattern exactly: All N first; one outlined button per state that has records, in needs-action order, with a dot in its tone; pressing one filters and fills it; pressing it again, or All, clears it; if the picked state empties, it falls back to All. Labels come from the option's `label`.
 
 The counts cover the whole result set, not the current page. The frontend gets them from the aggregate endpoint (`count` grouped by the status field) under the same filters the list uses, including `contextFilter` and any user filters, but leaving out the status filter itself, so the other buttons keep their counts while one is pressed. The picked state is applied as an ordinary filter on the list query.
+
+Two edge cases, settled in the build: the query API takes one level of conditions, so a view whose own filter is an `or` of several conditions shows no status filter (adding an `and` condition would change what it means). And a view with `hideClosed` doesn't show records that have no status, since the list query leaves out closed values with `notIn`, which skips empty values too; with a default on the field (as the demo Contact has), that case is rare.
 
 ## Consequences
 

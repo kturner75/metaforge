@@ -137,6 +137,36 @@ and optional view config references (`views.list`, `views.detail`, etc.).
 - **Auto-generation**: Entities without screen YAML get default screens in an "Entities" section
 - **Backward compatibility**: `routeConfig.ts` serves as final fallback for entity name resolution
 
+## Status Fields & Tones (ADR-0021)
+
+A picklist option can carry a **tone** (`neutral` default, `info`, `warning`, `success`, `danger`:
+what the state means, never a color), an **actionOrder** (lower needs action sooner) and
+**closed** (an end state). A picklist field marked **`status`** is a status; the first one in field
+order is the entity's primary status (`statusField` in `GET /api/metadata/{entity}` and MCP).
+
+```yaml
+- name: status
+  type: picklist
+  status: true                  # or { listFilter: false }: a status, no filter by default
+  options:
+    - { value: lead, label: Lead, tone: info, actionOrder: 1 }
+    - { value: active, label: Active, tone: success, actionOrder: 2 }
+    - { value: inactive, label: Inactive, closed: true }
+```
+
+- **Status filter**: grid, card-list and search-list views show `[All 29] [● 9 lead] [● 15 active] …`
+  above the list by default; kanban and calendar opt in. A view overrides it with
+  `styleConfig.statusFilter: false | true | { field, hideClosed }`; the view wins over `listFilter`.
+  Tree never shows it. Owned by `ConfiguredComponent`; logic in `frontend/src/lib/status.ts`.
+- **Needs-action order**: open before closed, then `actionOrder`, then declared order. A sort spec
+  `{ field: status, by: actionOrder }` runs it on the server (a CASE in the adapters); views with no
+  `data.sort` get it by default.
+- **Counts** come from the aggregate endpoint under the view's own filter, without the pick.
+- **Theme**: `--tone-*` tokens in `App.css`, each 3:1 against the panel (checked by `status.test.ts`).
+  `color` on options is deprecated and ignored.
+- Key files: `backend/src/metaforge/metadata/status.py`, `frontend/src/lib/status.ts`,
+  `frontend/src/components/StatusFilter.tsx`.
+
 ## File Layouts (MF-020)
 
 A **file layout** is metadata describing how a flat file (delimited or fixed-width) maps to and from

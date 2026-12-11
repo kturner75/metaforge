@@ -191,10 +191,18 @@ describe('tone colors', () => {
   const css = appCss
   const token = (name: string) => css.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})`))?.[1]
 
-  it.each(TONES)('%s has 3:1 against the panel and the pressed button', (tone) => {
+  // The panel, the pressed filter button and the status badge's pill.
+  it.each(TONES)('%s has 3:1 against every background its dot sits on', (tone) => {
     const color = token(`tone-${tone}`)
     expect(color).toBeDefined()
-    expect(contrast(color!, token('panel')!)).toBeGreaterThanOrEqual(3)
-    expect(contrast(color!, '#e9edf3')).toBeGreaterThanOrEqual(3)
+    for (const background of [token('panel')!, '#e9edf3', '#f1f3f5']) {
+      expect(contrast(color!, background)).toBeGreaterThanOrEqual(3)
+    }
+  })
+
+  it('keeps the ink readable on the pressed button and the badge (4.5:1)', () => {
+    for (const background of ['#e9edf3', '#f1f3f5']) {
+      expect(contrast(token('ink')!, background)).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

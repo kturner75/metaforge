@@ -533,13 +533,13 @@ button.ghost {
 .tone-success { background: var(--tone-success); }
 .tone-danger { background: var(--tone-danger); }
 
-/* A status badge: the label stays in ink, the dot carries the tone */
+/* A status badge: the label stays in ink, the dot carries the tone. A borderless pill, so it
+   can't be mistaken for the rectangular filter buttons (it only shows a state). */
 .field-badge.field-badge-tone {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: transparent;
-  border: 1px solid var(--border);
+  background: #f1f3f5;
   color: var(--ink);
 }
 

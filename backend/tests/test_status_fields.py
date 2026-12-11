@@ -11,6 +11,7 @@ Covers:
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -269,12 +270,32 @@ class TestHelpers:
 # ---------------------------------------------------------------------------
 
 
-class TestSqliteSort:
-    @pytest.fixture
-    def setup(self, metadata_dir):
+_PG_URL = os.environ.get("DATABASE_URL", "")
+
+
+def _adapter(kind: str):
+    if kind == "sqlite":
+        return SQLiteAdapter(":memory:")
+    if not _PG_URL.startswith("postgresql"):
+        pytest.skip("DATABASE_URL is not a postgresql:// URL")
+    from metaforge.persistence import DatabaseConfig, create_adapter
+
+    return create_adapter(DatabaseConfig(url=_PG_URL))
+
+
+def _drop_pg(adapter) -> None:
+    adapter.conn.execute(f"DROP TABLE IF EXISTS {adapter._table_name('Ticket')}")
+    adapter.conn.commit()
+
+
+class TestAdapterSort:
+    @pytest.fixture(params=["sqlite", "postgresql"])
+    def setup(self, request, metadata_dir):
         entity = _load(metadata_dir, TICKET_YAML).get_entity("Ticket")
-        adapter = SQLiteAdapter(":memory:")
+        adapter = _adapter(request.param)
         adapter.connect()
+        if request.param == "postgresql":
+            _drop_pg(adapter)
         adapter.initialize_entity(entity)
         for title, state in [
             ("one", "done"),
@@ -286,6 +307,8 @@ class TestSqliteSort:
         ]:
             adapter.create(entity, {"title": title, "state": state})
         yield adapter, entity
+        if request.param == "postgresql":
+            _drop_pg(adapter)
         adapter.close()
 
     def test_sorts_in_needs_action_order(self, setup):

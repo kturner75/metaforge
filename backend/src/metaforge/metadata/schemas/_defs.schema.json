@@ -26,8 +26,42 @@
       "properties": {
         "value": { "type": "string" },
         "label": { "type": "string" },
-        "color": { "type": "string" }
+        "tone": { "$ref": "#/$defs/tone" },
+        "actionOrder": {
+          "description": "Lower needs action sooner; unset and ties fall back to declared order (ADR-0021)",
+          "type": "integer"
+        },
+        "closed": {
+          "description": "An end state; it sorts after open states (ADR-0021)",
+          "type": "boolean"
+        },
+        "color": {
+          "description": "Deprecated (ADR-0021): ignored. Use tone.",
+          "type": "string",
+          "deprecated": true
+        }
       }
+    },
+    "tone": {
+      "description": "What a state means, never a color; the theme maps each tone to a color (ADR-0021)",
+      "type": "string",
+      "enum": ["neutral", "info", "warning", "success", "danger"]
+    },
+    "statusDef": {
+      "description": "Marks a picklist field as a status (ADR-0021)",
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "listFilter": {
+              "description": "List views show the status filter by default (default true)",
+              "type": "boolean"
+            }
+          }
+        }
+      ]
     },
     "autoValue": {
       "description": "Expression or keyword for auto-setting a field value",
@@ -144,6 +178,7 @@
           "type": "array",
           "items": { "$ref": "#/$defs/picklistOption" }
         },
+        "status": { "$ref": "#/$defs/statusDef" },
         "permissions": { "$ref": "#/$defs/fieldPermissionsDef" },
         "extensions": { "$ref": "#/$defs/extensionsMap" }
       }
@@ -154,6 +189,11 @@
       "additionalProperties": false,
       "properties": {
         "field": { "type": "string" },
+        "by": {
+          "description": "actionOrder sorts a picklist in needs-action order instead of by value (ADR-0021)",
+          "type": "string",
+          "enum": ["actionOrder"]
+        },
         "direction": {
           "type": "string",
           "enum": ["asc", "desc"],

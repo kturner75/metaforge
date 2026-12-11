@@ -195,6 +195,9 @@ def main():
             "tenantId": tenant_id,
             "firstName": first,
             "lastName": last,
+            # The API computes fullName on save; this script writes straight to the
+            # database, so it sets it here or names show blank in lists and titles.
+            "fullName": f"{first} {last}",
             "email": email,
             "phone": phone,
             "status": status,

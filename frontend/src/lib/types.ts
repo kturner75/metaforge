@@ -27,6 +27,20 @@ export interface FieldAccess {
 /** Host-owned metadata keyed by namespace; MetaForge never interprets it. */
 export type ExtensionsMap = Record<string, Record<string, unknown>>
 
+/** What a state means, not its color: the theme picks the color (ADR-0021). */
+export type Tone = 'neutral' | 'info' | 'warning' | 'success' | 'danger'
+
+export interface PicklistOption {
+  value: string
+  label: string
+  /** Always present from the API (neutral when the metadata names none). */
+  tone?: Tone
+  /** Lower needs action sooner; options without one sort after those with one. */
+  actionOrder?: number
+  /** An end state: sorts last, and a view can hide it until picked. */
+  closed?: boolean
+}
+
 export interface FieldMetadata {
   name: string
   displayName: string
@@ -36,7 +50,9 @@ export interface FieldMetadata {
   readOnly?: boolean
   access?: FieldAccess
   validation?: ValidationRules
-  options?: { value: string; label: string }[]
+  options?: PicklistOption[]
+  /** Set when the field is a status (ADR-0021). */
+  status?: { listFilter: boolean } | null
   relation?: {
     entity: string
     displayField: string
@@ -63,6 +79,8 @@ export interface EntityMetadata {
   description?: string
   primaryKey: string
   labelField: string | null
+  /** The primary status field: the first field marked as a status (ADR-0021). */
+  statusField?: string | null
   isDraft?: boolean
   operations?: EntityOperations
   fields: FieldMetadata[]
@@ -83,6 +101,8 @@ export interface FilterGroup {
 export interface SortField {
   field: string
   direction: 'asc' | 'desc'
+  /** Sort a status picklist in needs-action order instead of by its value. */
+  by?: 'actionOrder'
 }
 
 export interface QueryRequest {

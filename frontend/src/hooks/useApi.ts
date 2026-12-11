@@ -15,6 +15,8 @@ export function useEntityMetadata(entity: string) {
     queryKey: ['metadata', entity],
     queryFn: () => fetchJson<EntityMetadata>(`${API_BASE}/metadata/${entity}`),
     staleTime: Infinity,
+    // Views that don't use a hook pass an empty name; don't call /api/metadata/ for them.
+    enabled: !!entity,
   })
 }
 
@@ -42,6 +44,7 @@ export function useEntityQuery<T = Record<string, unknown>>(
         method: 'POST',
         body: JSON.stringify(query),
       }),
+    enabled: !!entity,
   })
 }
 

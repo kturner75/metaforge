@@ -1,3 +1,3 @@
 """MetaForge - A metadata-driven framework for data-centric web applications."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

@@ -10,6 +10,7 @@ view:
     pageSize: 100
   styleConfig:
     laneField: status
+    statusFilter: true     # kanban opts in to the status filter (ADR-0021)
     titleField: fullName
     subtitleField: email
     detailFields:

@@ -1,6 +1,7 @@
 """Load and resolve entity metadata from files or in-memory documents."""
 
 import copy
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -8,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+
+from metaforge.metadata.status import StatusConfig, check_options, resolve_status
+
+logger = logging.getLogger(__name__)
 
 # Namespace keys under `extensions`, e.g. the embedding app's name.
 # Must match extensionsMap.propertyNames in schemas/_defs.schema.json.
@@ -67,6 +72,8 @@ class FieldDefinition:
     description: str = ""
     # Host-owned metadata keyed by namespace; MetaForge never interprets it.
     extensions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Set when the field is a status (ADR-0021); None otherwise.
+    status: StatusConfig | None = None
 
     def extension(self, namespace: str) -> dict[str, Any]:
         """Return this field's extension data for ``namespace`` ({} if none)."""
@@ -151,6 +158,16 @@ class EntityModel:
     def extension(self, namespace: str) -> dict[str, Any]:
         """Return this entity's extension data for ``namespace`` ({} if none)."""
         return self.extensions.get(namespace, {})
+
+
+def is_tenant_filtered(entity: EntityModel) -> bool:
+    """Whether reads of this entity are limited to the caller's tenant.
+
+    Only a tenant-scoped entity with a ``tenantId`` field can be: an entity that
+    leaves out the field (a sandbox draft, say) has no column to filter on, and
+    filtering on it anyway fails every query. Writes already skip it the same way.
+    """
+    return entity.scope == "tenant" and any(f.name == "tenantId" for f in entity.fields)
 
 
 class MetadataLoader:
@@ -432,6 +449,12 @@ class MetadataLoader:
                     "a top-level record leaves it empty."
                 )
 
+        # Status designation and per-option status metadata (ADR-0021)
+        qualified = f"{entity_name}.{name}" if entity_name else name
+        status = resolve_status(data.get("status"), field_name=qualified, field_type=field_type)
+        for warning in check_options(data.get("options"), field_name=qualified):
+            logger.warning(warning)
+
         # Parse field-level permissions (optional)
         perm_data = data.get("permissions")
         field_permissions = None
@@ -458,6 +481,7 @@ class MetadataLoader:
                 data.get("extensions"),
                 f"field '{entity_name}.{name}'" if entity_name else f"field '{name}'",
             ),
+            status=status,
         )
 
     def _get_on(self, data: dict, default: list[str] | None = None) -> list[str]:

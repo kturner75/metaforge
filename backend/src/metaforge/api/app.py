@@ -10,7 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from metaforge.metadata.loader import EntityModel, MetadataLoader
+from metaforge.metadata.loader import EntityModel, MetadataLoader, is_tenant_filtered
+from metaforge.metadata.status import (
+    primary_status_field,
+    resolve_sort,
+    serialize_options,
+    serialize_status,
+)
 from metaforge.metadata.validator import validate_metadata_dir
 from metaforge.persistence import PersistenceAdapter, DatabaseConfig, create_adapter, DraftAdapter
 from metaforge.core.types import get_field_type
@@ -363,7 +369,8 @@ async def get_entity_metadata(entity: str, http_request: Request) -> dict[str, A
                 "maxLength": field.validation.max_length,
                 "pattern": field.validation.pattern,
             },
-            "options": field.options,
+            "options": serialize_options(field.options),
+            "status": serialize_status(field),
             "relation": {
                 "entity": field.relation.entity,
                 "displayField": field.relation.display_field,
@@ -412,6 +419,7 @@ async def get_entity_metadata(entity: str, http_request: Request) -> dict[str, A
         "description": entity_model.description,
         "primaryKey": entity_model.primary_key,
         "labelField": entity_model.label_field,
+        "statusField": primary.name if (primary := primary_status_field(entity_model)) else None,
         "isDraft": entity_model.is_draft,
         "operations": operations,
         "fields": fields,
@@ -1123,7 +1131,7 @@ async def delete_entity(entity: str, id: str, http_request: Request):
 class QueryRequest(BaseModel):
     fields: list[str] | None = None
     filter: dict[str, Any] | None = None
-    sort: list[dict[str, str]] | None = None
+    sort: list[dict[str, Any]] | None = None
     limit: int | None = 25
     offset: int = 0
 
@@ -1155,7 +1163,7 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
 
     # Apply tenant filtering for tenant-scoped entities
     effective_filter = query.filter
-    if entity_model.scope == "tenant" and user_context and user_context.tenant_id:
+    if is_tenant_filtered(entity_model) and user_context and user_context.tenant_id:
         tenant_condition = {
             "field": "tenantId",
             "operator": "eq",
@@ -1170,11 +1178,16 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
         else:
             effective_filter = {"conditions": [tenant_condition]}
 
+    try:
+        sort = resolve_sort(entity_model, query.sort)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
     result = active_db.query(
         entity_model,
         fields=query.fields,
         filter=effective_filter,
-        sort=query.sort,
+        sort=sort,
         limit=query.limit,
         offset=query.offset,
     )
@@ -1235,7 +1248,7 @@ async def aggregate_entity(
 
     # Apply tenant filtering for tenant-scoped entities
     effective_filter = request.filter
-    if entity_model.scope == "tenant" and user_context and user_context.tenant_id:
+    if is_tenant_filtered(entity_model) and user_context and user_context.tenant_id:
         tenant_condition = {
             "field": "tenantId",
             "operator": "eq",

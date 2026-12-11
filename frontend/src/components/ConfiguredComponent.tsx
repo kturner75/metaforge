@@ -6,15 +6,31 @@
  * 2. Fetches data using the appropriate hook (useQueryData, useAggregateData, useRecordData)
  * 3. Merges default + saved style config
  * 4. Renders the resolved presentation component
+ *
+ * For query views it also owns the status filter (ADR-0021): which views show it, the counts
+ * on its buttons (from the aggregate endpoint, under the view's own filter), the condition a
+ * pick adds to the list query and the needs-action sort when the view declares no sort.
  */
 
-import { useMemo, useCallback } from 'react'
+import { useMemo, useCallback, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getStyleOrFallback } from '@/lib/styleRegistry'
 import { getRouteByEntity } from '@/lib/routeConfig'
 import { useQueryData } from '@/hooks/useQueryData'
 import { useAggregateData } from '@/hooks/useAggregateData'
 import { useRecordData } from '@/hooks/useRecordData'
+import { useAggregateQuery, useEntityMetadata } from '@/hooks/useApi'
+import { StatusFilter } from '@/components/StatusFilter'
+import {
+  activeStatus,
+  canAddCondition,
+  needsActionSort,
+  resolveStatusFilter,
+  statusCondition,
+  statusCounts,
+  withCondition,
+  type StatusFilterSetting,
+} from '@/lib/status'
 import type { ConfigBase, DataConfig } from '@/lib/viewTypes'
 import type { FilterGroup } from '@/lib/types'
 import type { ValidationErrorBody } from '@/lib/api'
@@ -99,7 +115,53 @@ export function ConfiguredComponent({ config, parentContext, compact, onRowClick
   const isQuery = config.pattern === 'query'
   const isAggregate = config.pattern === 'aggregate'
   const isRecord = config.pattern === 'record'
-  const queryData = useQueryData(isQuery ? dataConfig : { entityName: '' })
+
+  // Status filter (ADR-0021). Metadata comes from the same cached query useQueryData uses.
+  const { data: entityMetadata } = useEntityMetadata(isQuery ? (entityName ?? '') : '')
+  const [pickedStatus, setPickedStatus] = useState<string | null>(null)
+  const statusFilter = useMemo(
+    () =>
+      isQuery && canAddCondition(dataConfig.filter)
+        ? resolveStatusFilter(
+            config.style,
+            mergedStyleConfig.statusFilter as StatusFilterSetting,
+            entityMetadata,
+          )
+        : null,
+    [isQuery, dataConfig.filter, config.style, mergedStyleConfig.statusFilter, entityMetadata],
+  )
+  const countsRequest = useMemo(
+    () => ({
+      groupBy: statusFilter ? [statusFilter.field.name] : [],
+      measures: [{ field: '*', aggregate: 'count', label: 'count' }],
+      filter: dataConfig.filter,
+    }),
+    [statusFilter, dataConfig.filter],
+  )
+  // An empty entity name disables the counts query.
+  const { data: countsResult } = useAggregateQuery(
+    statusFilter ? (entityName ?? '') : '',
+    countsRequest,
+  )
+  const counts = useMemo(
+    () =>
+      statusFilter && countsResult
+        ? statusCounts(statusFilter.field, countsResult.data, statusFilter.hideClosed)
+        : null,
+    [statusFilter, countsResult],
+  )
+  // Until the counts arrive, keep the pick; after, fall back to All if its state emptied.
+  const currentStatus = counts ? activeStatus(pickedStatus, counts.counts) : pickedStatus
+  const queryDataConfig: DataConfig = useMemo(() => {
+    if (!statusFilter) return dataConfig
+    return {
+      ...dataConfig,
+      filter: withCondition(dataConfig.filter, statusCondition(statusFilter, currentStatus)),
+      sort: dataConfig.sort?.length ? dataConfig.sort : needsActionSort(statusFilter.field),
+    }
+  }, [dataConfig, statusFilter, currentStatus])
+
+  const queryData = useQueryData(isQuery ? queryDataConfig : { entityName: '' })
   const aggregateData = useAggregateData(isAggregate ? dataConfig : { entityName: '' })
   const recordData = useRecordData(isRecord ? dataConfig : { entityName: '' })
 
@@ -140,7 +202,21 @@ export function ConfiguredComponent({ config, parentContext, compact, onRowClick
 
   const Component = registration.component
 
-  return (
+  const statusFilterBar =
+    statusFilter && counts ? (
+      <StatusFilter
+        label={(metadata?.pluralName ?? 'records').toLowerCase()}
+        total={counts.total}
+        counts={counts.counts}
+        value={currentStatus}
+        onChange={(next) => {
+          setPickedStatus(next)
+          queryData.setOffset(0)
+        }}
+      />
+    ) : null
+
+  const presentation = (
     <Component
       data={data ?? { data: [], pagination: { total: 0, limit: null, offset: 0, hasMore: false } }}
       metadata={metadata!}
@@ -158,5 +234,13 @@ export function ConfiguredComponent({ config, parentContext, compact, onRowClick
       isSubmitting={isSubmitting}
       serverErrors={serverErrors}
     />
+  )
+
+  if (!statusFilterBar) return presentation
+  return (
+    <>
+      {statusFilterBar}
+      {presentation}
+    </>
   )
 }

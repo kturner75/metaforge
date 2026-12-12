@@ -136,7 +136,14 @@ def get_static_defaults(entity: EntityModel) -> list[DefaultDefinition]:
 
 
 def get_relation_validators(entity: EntityModel) -> list[ValidatorDefinition]:
-    """Auto-generated referenceExists validators for relation fields."""
+    """Auto-generated checks for relation fields.
+
+    Every relation gets a ``referenceExists`` check. A relation to the entity's
+    own type with ``onDelete: cascade`` is a hierarchy (a record sits under
+    another of its kind), and also gets ``sameOwnerParent`` (the parent has the
+    same owner, where an owner is any other cascade link) and
+    ``noHierarchyLoop`` (a record never sits under itself).
+    """
     validators: list[ValidatorDefinition] = []
     for field in entity.fields:
         if field.type == "relation" and field.relation:
@@ -153,6 +160,66 @@ def get_relation_validators(entity: EntityModel) -> list[ValidatorDefinition]:
                     on=[Operation.CREATE, Operation.UPDATE],
                 )
             )
+    validators.extend(get_hierarchy_validators(entity))
+    return validators
+
+
+def _is_hierarchy(entity: EntityModel, field: FieldDefinition) -> bool:
+    return (
+        field.type == "relation"
+        and field.relation is not None
+        and field.relation.entity == entity.name
+        and field.relation.on_delete == "cascade"
+    )
+
+
+def get_hierarchy_validators(entity: EntityModel) -> list[ValidatorDefinition]:
+    """Record rules for a type that can sit under another of its kind."""
+    owners = [
+        f
+        for f in entity.fields
+        if f.type == "relation"
+        and f.relation is not None
+        and f.relation.on_delete == "cascade"
+        and f.relation.entity != entity.name
+    ]
+    one = entity.display_name
+    many = entity.plural_name
+    validators: list[ValidatorDefinition] = []
+    for field in entity.fields:
+        if not _is_hierarchy(entity, field):
+            continue
+        if owners:
+            owner_names = " and ".join(f.display_name for f in owners)
+            validators.append(
+                ValidatorDefinition(
+                    type="sameOwnerParent",
+                    params={
+                        "field": field.name,
+                        "entity": entity.name,
+                        "ownerFields": [f.name for f in owners],
+                        "pkField": entity.primary_key,
+                    },
+                    message=f"A {one} can only sit under a {one} with the same {owner_names}",
+                    code="PARENT_OWNER_MISMATCH",
+                    severity=Severity.ERROR,
+                    on=[Operation.CREATE, Operation.UPDATE],
+                )
+            )
+        validators.append(
+            ValidatorDefinition(
+                type="noHierarchyLoop",
+                params={
+                    "field": field.name,
+                    "entity": entity.name,
+                    "pkField": entity.primary_key,
+                },
+                message=f"A {one} can't sit under itself or one of the {many} under it",
+                code="HIERARCHY_LOOP",
+                severity=Severity.ERROR,
+                on=[Operation.CREATE, Operation.UPDATE],
+            )
+        )
     return validators
 
 

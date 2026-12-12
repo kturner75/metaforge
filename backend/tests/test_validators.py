@@ -661,6 +661,8 @@ class TestValidatorRegistry:
             "immutable",
             "referenceExists",
             "noActiveChildren",
+            "sameOwnerParent",
+            "noHierarchyLoop",
         ]
         for name in expected:
             assert name in registered, f"{name} not registered"

@@ -235,6 +235,7 @@ The seamless path from AI brainstorm conversation to running, promotable entity.
 - [x] Field constraint system (required, unique, min/max, minLength/maxLength, pattern, format validation) — `validators/field_constraints.py`
 - [x] Three-layer validation architecture (ADR-0001): field constraints, canned validators, expression validators, tenant-scoped DB validators
 - [x] Canned validators: `unique`, `dateRange`, `conditionalRequired`, `fieldComparison`, `immutable`, `referenceExists`, `referenceActive`, `noActiveChildren`
+- [x] Hierarchy record rules (MF-035): a self link with `onDelete: cascade` gets auto-generated `sameOwnerParent` (the parent has the same owner) and `noHierarchyLoop` (a record never sits under itself)
 - [x] Expression language DSL (ADR-0002): lexer, parser, evaluator with arithmetic/comparison/logical ops and built-in functions (`concat`, `now`, `exists`, `count`, `lookup`, etc.)
 - [x] Validation pipeline with consistent error structure — `ValidationService` runs all layers in parallel, returns typed `ValidationResult` with errors/warnings
 - [x] Defaulting lifecycle (ADR-0003): static defaults, computed defaults via expressions, auto-fields (createdAt/updatedAt/createdBy/updatedBy/tenantId), conditional defaults with `when:` expressions

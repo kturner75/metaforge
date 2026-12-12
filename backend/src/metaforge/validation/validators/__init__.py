@@ -11,7 +11,9 @@ from metaforge.validation.validators.canned import (
     FieldComparisonValidator,
     ImmutableValidator,
     NoActiveChildrenValidator,
+    NoHierarchyLoopValidator,
     ReferenceExistsValidator,
+    SameOwnerParentValidator,
     UniqueValidator,
     register_canned_validators,
 )
@@ -23,7 +25,9 @@ __all__ = [
     "FieldComparisonValidator",
     "ImmutableValidator",
     "NoActiveChildrenValidator",
+    "NoHierarchyLoopValidator",
     "ReferenceExistsValidator",
+    "SameOwnerParentValidator",
     "UniqueValidator",
     "register_canned_validators",
 ]

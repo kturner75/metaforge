@@ -13,6 +13,8 @@ Available validators:
 - referenceExists: Validate foreign key exists
 - referenceActive: Validate referenced record is active
 - noActiveChildren: Validate no active children before delete
+- sameOwnerParent: A record's parent (a link to its own type) has the same owner
+- noHierarchyLoop: A record never sits under itself, directly or further down
 """
 
 from dataclasses import dataclass
@@ -625,6 +627,185 @@ def _reference_exists_factory(definition: ValidatorDefinition) -> ReferenceExist
 
 
 # =============================================================================
+# Hierarchy Validators (a record that sits under another of its own type)
+# =============================================================================
+
+
+async def _fetch_by_key(
+    query: QueryService, entity: str, pk_field: str, value: Any
+) -> dict[str, Any] | None:
+    rows = await query.query(entity, {"and": [{"field": pk_field, "op": "eq", "value": value}]})
+    return rows[0] if rows else None
+
+
+class SameOwnerParentValidator(BaseValidator):
+    """Validates that a record's parent has the same owner as the record.
+
+    For a type that can sit under another of its kind (a self link with
+    ``onDelete: cascade``), the parent must belong to the same owner: a Task's
+    parent Task is in the same Project. An owner is any other cascade link on
+    the type.
+
+    Params:
+        field: The self-link field holding the parent's key
+        entity: The entity (the record's own type)
+        ownerFields: The fields that name the record's owner
+        pkField: The entity's primary key field (default ``id``)
+    """
+
+    def __init__(
+        self,
+        field: str,
+        entity: str,
+        owner_fields: list[str],
+        pk_field: str,
+        message: str,
+        code: str,
+        severity: Severity,
+    ):
+        self.field = field
+        self.entity = entity
+        self.owner_fields = owner_fields
+        self.pk_field = pk_field
+        self.message = message
+        self.code = code
+        self.severity = severity
+
+    async def validate(
+        self,
+        ctx: ValidationContext,
+        query: QueryService,
+    ) -> list[ValidationError]:
+        parent_key = ctx.record.get(self.field)
+        if parent_key is None or not self.owner_fields:
+            return []
+
+        parent = await _fetch_by_key(query, self.entity, self.pk_field, parent_key)
+        if parent is None:
+            return []  # referenceExists reports a missing parent
+
+        if any(ctx.record.get(f) != parent.get(f) for f in self.owner_fields):
+            return [
+                ValidationError(
+                    message=self.message,
+                    code=self.code,
+                    field=self.field,
+                    severity=self.severity,
+                )
+            ]
+        return []
+
+
+class NoHierarchyLoopValidator(BaseValidator):
+    """Validates that a record never sits under itself.
+
+    Walks up from the new parent, one record at a time. If the walk reaches the
+    record being saved, saving would make a loop: the record would be its own
+    ancestor. A record with no key yet (a new one) can't close a loop except by
+    naming itself, which it can't do without a key.
+
+    Params:
+        field: The self-link field holding the parent's key
+        entity: The entity (the record's own type)
+        pkField: The entity's primary key field (default ``id``)
+        maxDepth: How far up to walk before giving up (default 1000)
+    """
+
+    def __init__(
+        self,
+        field: str,
+        entity: str,
+        pk_field: str,
+        max_depth: int,
+        message: str,
+        code: str,
+        severity: Severity,
+    ):
+        self.field = field
+        self.entity = entity
+        self.pk_field = pk_field
+        self.max_depth = max_depth
+        self.message = message
+        self.code = code
+        self.severity = severity
+
+    def _error(self) -> list[ValidationError]:
+        return [
+            ValidationError(
+                message=self.message,
+                code=self.code,
+                field=self.field,
+                severity=self.severity,
+            )
+        ]
+
+    async def validate(
+        self,
+        ctx: ValidationContext,
+        query: QueryService,
+    ) -> list[ValidationError]:
+        parent_key = ctx.record.get(self.field)
+        if parent_key is None:
+            return []
+
+        own_key = ctx.record.get(self.pk_field)
+        if own_key is None and ctx.original_record:
+            own_key = ctx.original_record.get(self.pk_field)
+        if own_key is None:
+            return []
+        if parent_key == own_key:
+            return self._error()
+
+        # An update that keeps the parent it already had can't make a new loop.
+        if ctx.original_record and ctx.original_record.get(self.field) == parent_key:
+            return []
+
+        seen = {parent_key}
+        current = parent_key
+        for _ in range(self.max_depth):
+            row = await _fetch_by_key(query, self.entity, self.pk_field, current)
+            if row is None:
+                return []
+            current = row.get(self.field)
+            if current is None:
+                return []
+            if current == own_key:
+                return self._error()
+            if current in seen:
+                return []  # an existing loop above us, not one this save makes
+            seen.add(current)
+        return []
+
+
+def _same_owner_parent_factory(definition: ValidatorDefinition) -> SameOwnerParentValidator:
+    """Factory for creating SameOwnerParentValidator from definition."""
+    entity = definition.params.get("entity", "")
+    return SameOwnerParentValidator(
+        field=definition.params.get("field", ""),
+        entity=entity,
+        owner_fields=list(definition.params.get("ownerFields", [])),
+        pk_field=definition.params.get("pkField", "id"),
+        message=definition.message or f"The parent {entity} must have the same owner",
+        code=definition.code or "PARENT_OWNER_MISMATCH",
+        severity=definition.severity,
+    )
+
+
+def _no_hierarchy_loop_factory(definition: ValidatorDefinition) -> NoHierarchyLoopValidator:
+    """Factory for creating NoHierarchyLoopValidator from definition."""
+    entity = definition.params.get("entity", "")
+    return NoHierarchyLoopValidator(
+        field=definition.params.get("field", ""),
+        entity=entity,
+        pk_field=definition.params.get("pkField", "id"),
+        max_depth=int(definition.params.get("maxDepth", 1000)),
+        message=definition.message or f"A {entity} can't sit under itself",
+        code=definition.code or "HIERARCHY_LOOP",
+        severity=definition.severity,
+    )
+
+
+# =============================================================================
 # No Active Children Validator (for delete)
 # =============================================================================
 
@@ -722,3 +903,5 @@ def register_canned_validators() -> None:
     ValidatorRegistry.register_factory("immutable", _immutable_factory)
     ValidatorRegistry.register_factory("referenceExists", _reference_exists_factory)
     ValidatorRegistry.register_factory("noActiveChildren", _no_active_children_factory)
+    ValidatorRegistry.register_factory("sameOwnerParent", _same_owner_parent_factory)
+    ValidatorRegistry.register_factory("noHierarchyLoop", _no_hierarchy_loop_factory)

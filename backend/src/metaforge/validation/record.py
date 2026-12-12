@@ -14,9 +14,10 @@ an event loop, a ``PersistenceAdapter`` or the server stack::
         for error in result.errors:
             print(error.field, error.message)
 
-Validators that need data (``unique``, ``referenceExists``, ``noActiveChildren``)
-call the host's ``query`` callback. Without one they are skipped, logged as a
-warning and listed in ``RecordValidation.skipped``; they never fail the record.
+Validators that need data (``unique``, ``referenceExists``, ``noActiveChildren``,
+``sameOwnerParent``, ``noHierarchyLoop``) call the host's ``query`` callback.
+Without one they are skipped, logged as a warning and listed in
+``RecordValidation.skipped``; they never fail the record.
 
 Why it is sync without ``asyncio.run``: the validators are coroutines, but none
 of them awaits anything except the query service, and here the query service

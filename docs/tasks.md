@@ -166,7 +166,7 @@ view:
 
 ## Entity Design Sandbox (ADR-0013)
 
-The seamless path from AI brainstorm conversation to running, promotable entity. See [docs/adr/0013-entity-design-sandbox.md](adr/0013-entity-design-sandbox.md).
+The seamless path from AI brainstorm conversation to running, promotable entity. See MF-ADR-0013 in Notion.
 
 ### Backend
 - [x] Draft metadata loader — `is_draft: bool` field on `EntityModel`; `MetadataLoader._load_entities_from_dir()` helper scans both `entities/` and `drafts/`; draft entities excluded from `db.initialize_entity` at startup; `isDraft` exposed in `GET /api/metadata` and `GET /api/metadata/{entity}`; 13 tests in `test_metadata_loader.py`; `metadata/drafts/` directory created
@@ -384,7 +384,7 @@ The seamless path from AI brainstorm conversation to running, promotable entity.
 
 ### Documentation / ADRs
 - [x] 8 ADRs accepted: validation architecture, expression DSL, defaulting lifecycle, warning acknowledgment, message interpolation, entity scoping, agent skills, UI component configuration
-- [x] ADR index maintained in `docs/adr/README.md`
+- [x] ADR index maintained in `docs/adr/README.md` (ADRs moved to the Notion ADRs database, Dec 2026)
 
 ### Navigation & Screens (ADR-0011)
 - [x] Navigation metadata: replace static `routeConfig.ts` + `Sidebar` with metadata-driven nav — `metadata/screens/*.yaml` loader, `GET /api/navigation` + `GET /api/screens/:slug`, sectioned sidebar with icons, permission-aware filtering, auto-generation for uncovered entities

@@ -44,7 +44,7 @@ npm run dev
 `.[dev]` pulls in the `server` extra (API, auth, persistence, migrations, MCP, CLI).
 
 ### Embedding MetaForge in another app
-A host that only needs MetaForge's rules installs the light core (pyyaml and jsonschema; see [ADR-0015](docs/adr/0015-embeddable-library.md)):
+A host that only needs MetaForge's rules installs the light core (pyyaml and jsonschema; see MF-ADR-0015 in Notion):
 
 ```bash
 pip install "metaforge @ git+https://github.com/kturner75/metaforge.git@v0.2.0#subdirectory=backend"

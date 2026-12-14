@@ -82,4 +82,4 @@ A new ADR is warranted once this proposal is accepted, and not before. It would 
 ## Sources
 
 - [Plugins](https://cursor.com/docs/plugins), [plugins reference](https://cursor.com/docs/plugins/building), [Agent Skills](https://cursor.com/docs/skills), [Rules](https://cursor.com/docs/rules), [MCP](https://cursor.com/docs/mcp)
-- ADR-0007, ADR-0011, and ADR-0013 in `docs/adr/`
+- MF-ADR-0007, MF-ADR-0011, and MF-ADR-0013 in the Notion ADRs database

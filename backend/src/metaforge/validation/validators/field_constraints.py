@@ -9,7 +9,7 @@ These validators are automatically generated from field metadata to enforce:
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from metaforge.metadata.loader import FieldDefinition, ValidationRules
@@ -131,8 +131,15 @@ class FieldConstraintValidator:
 
         # Picklist value validation
         if self.field.type in ("picklist", "multi_picklist"):
-            hidden = field_name in ctx.hidden_fields
-            picklist_errors = self._validate_picklist(value, hidden)
+            picklist_errors = self._validate_picklist(value)
+            if picklist_errors and field_name in ctx.hidden_fields:
+                # Say so once, without quoting what the user may not read
+                picklist_errors = [
+                    replace(
+                        picklist_errors[0],
+                        message=f"The value is not a valid option for {self.field.display_name}",
+                    )
+                ]
             errors.extend(picklist_errors)
 
         return errors
@@ -274,11 +281,8 @@ class FieldConstraintValidator:
 
         return None
 
-    def _validate_picklist(self, value: Any, hidden: bool = False) -> list[ValidationError]:
-        """Validate picklist value is one of the allowed options.
-
-        The message quotes the value, unless it is hidden from the user.
-        """
+    def _validate_picklist(self, value: Any) -> list[ValidationError]:
+        """Validate picklist value is one of the allowed options."""
         errors = []
 
         if not self.field.options:
@@ -286,16 +290,7 @@ class FieldConstraintValidator:
 
         valid_values = {opt.get("value") for opt in self.field.options}
 
-        if hidden:
-            values = value if isinstance(value, list) else [value]
-            if any(v not in valid_values for v in values):
-                errors.append(ValidationError(
-                    message=f"The value is not a valid option for {self.field.display_name}",
-                    code="INVALID_OPTION",
-                    field=self.field.name,
-                    severity=Severity.ERROR,
-                ))
-        elif self.field.type == "multi_picklist":
+        if self.field.type == "multi_picklist":
             # Multi-select: value should be a list
             if isinstance(value, list):
                 for v in value:

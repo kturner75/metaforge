@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from metaforge.validation import UserContext
 from metaforge.validation.expressions.lexer import LexerError
-from metaforge.validation.expressions.parser import ParseError
-from metaforge.validation.expressions.references import referenced_fields
+from metaforge.validation.expressions.parser import ASTNode, Identifier, ParseError, parse
 
 if TYPE_CHECKING:
     from metaforge.metadata.loader import EntityModel, FieldDefinition, MetadataLoader
@@ -337,10 +335,20 @@ def _clock_rules(entity_model: EntityModel, name: str) -> list[str]:
 def _reads_data(expression: str) -> bool:
     """Whether an expression reads a field, a whole record or the user context."""
     try:
-        fields = referenced_fields(expression, variables=())
+        return _has_identifier(parse(expression))
     except (LexerError, ParseError):
         return True
-    return bool(fields) or re.search(r"\b(record|original)\b", expression) is not None
+
+
+def _has_identifier(node: Any) -> bool:
+    """Whether a parsed expression names anything but functions, at any depth."""
+    if isinstance(node, Identifier):
+        return True
+    if isinstance(node, ASTNode):
+        return any(_has_identifier(child) for child in vars(node).values())
+    if isinstance(node, dict):
+        return any(_has_identifier(child) for child in node.values())
+    return isinstance(node, list) and any(_has_identifier(child) for child in node)
 
 
 def apply_field_write_policy(

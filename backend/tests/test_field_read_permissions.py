@@ -577,10 +577,14 @@ class TestAcknowledgingAHiddenDefault:
         saved = acknowledge(shown)["data"]
         assert stored(session, saved["id"])["status"] == "lead"
 
+    # Quoted text is only text, even when it spells something an expression can read
+    @pytest.mark.parametrize(
+        "text", ["seen", "record created", "original", "firstName context.userId"]
+    )
     @pytest.mark.parametrize("policy", ["default", "overwrite"])
-    def test_filled_in_from_the_clock(self, session, monkeypatch, contact, policy):
+    def test_filled_in_from_the_clock(self, session, monkeypatch, contact, policy, text):
         """It differs each time, so its rule has to be the same instead."""
-        stamp = [computed("notes", 'concat("seen ", now())', policy=policy)]
+        stamp = [computed("notes", f'concat("{text} ", now())', policy=policy)]
         monkeypatch.setattr(contact, "defaults", stamp)
         shown, acknowledge = start(session, "create", {"firstName": "Cy"})
         with monkeypatch.context() as changed:
@@ -588,7 +592,7 @@ class TestAcknowledgingAHiddenDefault:
             changed.setattr(contact, "defaults", other)
             assert_refused(acknowledge(shown))
         saved = acknowledge(shown)["data"]
-        assert stored(session, saved["id"])["notes"].startswith("seen ")
+        assert stored(session, saved["id"])["notes"].startswith(f"{text} ")
 
     @pytest.mark.parametrize(
         "mixed",
@@ -596,9 +600,11 @@ class TestAcknowledgingAHiddenDefault:
             computed("notes", "concat(firstName, now())", policy="overwrite"),
             computed("notes", "concat(record.firstName, now())", policy="overwrite"),
             computed("notes", "concat(record, now())", policy="overwrite"),
+            computed("notes", 'concat(record["firstName"], now())', policy="overwrite"),
+            computed("notes", 'concat("record ", [firstName], now())', policy="overwrite"),
             computed("notes", "concat(now())", when='firstName == "cY"', policy="overwrite"),
         ],
-        ids=["field", "record-field", "record", "condition"],
+        ids=["field", "record-field", "record", "record-index", "quoted-and-field", "condition"],
     )
     def test_a_clock_does_not_excuse_other_changes(self, session, monkeypatch, contact, mixed):
         monkeypatch.setattr(contact, "defaults", [mixed, self.SPELLING[1]])
@@ -723,6 +729,25 @@ class TestMessages:
         session.role = "manager"
         reply = session.update(session.bell, {"firstName": "Bo"})
         assert reply["errors"][0]["message"] == "'lead' is not a valid option for Status"
+
+    @pytest.mark.parametrize("operation", ["create", "update"])
+    def test_a_hidden_single_select_still_takes_one_value(self, session, operation):
+        """The API ignores what this role sends; the tools have to refuse a list."""
+        data = {"firstName": "Bo", "lastName": "List", "companyId": session.company}
+        data["status"] = ["lead"]
+        if operation == "create":
+            reply = session.create(data)
+        else:
+            reply = session.update(session.bell, data)
+        if isinstance(session, McpSession):
+            assert reply["valid"] is False
+            assert [(e["code"], e["message"]) for e in reply["errors"]] == [
+                ("FIELD_VALIDATOR_ERROR", "Field validator error")
+            ]
+            rows = session.db.query(session.loader.get_entity("Contact"))["data"]
+            assert "List" not in {row["lastName"] for row in rows}
+        else:
+            assert stored(session, reply["data"]["id"])["status"] == "lead"
 
     def test_an_expression_that_fails_on_a_hidden_value(self, session, monkeypatch):
         rule = ValidatorConfig(type="expression", params={"rule": "-notes < 0"})

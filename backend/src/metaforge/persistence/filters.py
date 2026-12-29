@@ -101,6 +101,14 @@ class _TenantFilter(dict):
     """The group with_tenant_filter() adds, so its depth isn't the caller's."""
 
 
+class _TenantCondition(dict):
+    """The condition with_tenant_filter() adds.
+
+    The server chose its field, so it isn't checked against what the caller can
+    read: tenants stay apart even for a role that can't see ``tenantId``.
+    """
+
+
 def with_tenant_filter(
     entity: EntityModel, tenant_id: str | None, filter: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -108,11 +116,14 @@ def with_tenant_filter(
 
     The tenant condition is an outer "and" around the caller's whole filter, so
     the caller's own operator keeps its meaning and can't widen the result.
-    Global entities, and entities without a tenantId field, are left alone.
+    Global entities, and entities without a tenantId field, are left alone. Pass
+    the full entity, not one narrowed to the caller's role.
     """
     if not tenant_id or not is_tenant_filtered(entity):
         return filter
-    conditions: list[dict[str, Any]] = [{"field": "tenantId", "operator": "eq", "value": tenant_id}]
+    conditions: list[dict[str, Any]] = [
+        _TenantCondition(field="tenantId", operator="eq", value=tenant_id)
+    ]
     if filter:
         _group_conditions(filter)  # refuse a bare condition here, as without a tenant
         conditions.append(filter)
@@ -185,7 +196,9 @@ def _build_condition(
     column: Callable[[str], str],
     placeholder: str,
 ) -> tuple[str, list[Any]]:
-    name = check_field(entity, condition.get("field"), "filter")
+    name = condition.get("field")
+    if not isinstance(condition, _TenantCondition):
+        check_field(entity, name, "filter")
     operator = condition.get("operator")
     if operator not in CONDITION_OPERATORS:
         raise InvalidQueryError(

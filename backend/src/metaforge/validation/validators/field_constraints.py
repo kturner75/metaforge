@@ -9,7 +9,7 @@ These validators are automatically generated from field metadata to enforce:
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from metaforge.metadata.loader import FieldDefinition, ValidationRules
@@ -132,6 +132,14 @@ class FieldConstraintValidator:
         # Picklist value validation
         if self.field.type in ("picklist", "multi_picklist"):
             picklist_errors = self._validate_picklist(value)
+            if picklist_errors and field_name in ctx.hidden_fields:
+                # Say so once, without quoting what the user may not read
+                picklist_errors = [
+                    replace(
+                        picklist_errors[0],
+                        message=f"The value is not a valid option for {self.field.display_name}",
+                    )
+                ]
             errors.extend(picklist_errors)
 
         return errors

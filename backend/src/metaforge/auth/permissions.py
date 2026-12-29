@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 from metaforge.validation import UserContext
+from metaforge.validation.expressions.lexer import LexerError
+from metaforge.validation.expressions.parser import ASTNode, Identifier, ParseError, parse
 
 if TYPE_CHECKING:
-    from metaforge.metadata.loader import EntityModel, FieldDefinition
+    from metaforge.metadata.loader import EntityModel, FieldDefinition, MetadataLoader
 
 
 # Role hierarchy - higher number = more permissions
@@ -187,10 +190,48 @@ def get_field_access(
     return {"read": can_read, "write": can_write}
 
 
+def unreadable_fields(entity_model: EntityModel, user_context: UserContext | None) -> set[str]:
+    """Names of the entity's fields the user's role cannot read."""
+    policies = {f.name: f.permissions for f in entity_model.fields if f.permissions}
+    if entity_model.permissions:  # entity-level policies win, as in get_field_access()
+        policies.update(entity_model.permissions.field_policies)
+    user_level = _user_role_level(user_context)
+    return {name for name, policy in policies.items() if user_level < _role_level(policy.read)}
+
+
+def readable_entity(entity_model: EntityModel, user_context: UserContext | None) -> EntityModel:
+    """The entity as the user's role sees it: without the fields it cannot read.
+
+    Check what a caller's query names against this, and a field they can't read
+    is refused exactly as a field that doesn't exist. Build the tenant filter
+    from the full entity, because ``tenantId`` can be one of the hidden fields.
+    """
+    hidden = unreadable_fields(entity_model, user_context)
+    if not hidden:
+        return entity_model
+    return replace(entity_model, fields=[f for f in entity_model.fields if f.name not in hidden])
+
+
+def readable_selection(
+    fields: list[str] | None, entity_model: EntityModel, user_context: UserContext | None
+) -> list[str] | None:
+    """The fields a query asked for, less the ones the user's role cannot read.
+
+    A selected field is left out of the result rather than refused (ADR-0010).
+    When none are left the query reads every field, as with no selection, and
+    readable_rows() empties the rows.
+    """
+    if not fields:
+        return fields
+    hidden = unreadable_fields(entity_model, user_context)
+    return [name for name in fields if name not in hidden]
+
+
 def apply_field_read_policy(
     record: dict,
     entity_model: "EntityModel | None",
     user_context: UserContext | None,
+    metadata_loader: MetadataLoader | None = None,
 ) -> dict:
     """Strip fields the user cannot read from a record dict.
 
@@ -198,6 +239,9 @@ def apply_field_read_policy(
         record: The raw record dict from the database
         entity_model: The entity model for field policy lookup
         user_context: The authenticated user context
+        metadata_loader: Pass it for a record with hydrated relations. A display
+            value is a field of the related entity, so that entity's policy
+            decides whether the user can read it.
 
     Returns:
         A copy of the record with restricted fields removed
@@ -205,20 +249,106 @@ def apply_field_read_policy(
     if entity_model is None:
         return record
 
-    perms = entity_model.permissions
-    if perms is None or not perms.field_policies:
-        return record
-
-    user_level = _user_role_level(user_context)
     result = dict(record)
+    for field_name in unreadable_fields(entity_model, user_context):
+        result.pop(field_name, None)
+        # Also strip any hydrated display value
+        result.pop(f"{field_name}_display", None)
 
-    for field_name, policy in perms.field_policies.items():
-        if user_level < _role_level(policy.read):
-            result.pop(field_name, None)
-            # Also strip any hydrated display value
-            result.pop(f"{field_name}_display", None)
+    if metadata_loader is not None:
+        for field in entity_model.fields:
+            related = metadata_loader.get_entity(field.relation.entity) if field.relation else None
+            if related and field.relation.display_field in unreadable_fields(related, user_context):
+                result.pop(f"{field.name}_display", None)
 
     return result
+
+
+def readable_rows(
+    rows: list[dict],
+    fields: list[str] | None,
+    entity_model: EntityModel,
+    user_context: UserContext | None,
+    metadata_loader: MetadataLoader,
+) -> list[dict]:
+    """A query's hydrated rows without what the user's role cannot read.
+
+    ``fields`` is the caller's own selection. If they can read none of it, each
+    row is empty, so the count and the pages still add up.
+    """
+    if fields and not readable_selection(fields, entity_model, user_context):
+        return [{} for _ in rows]
+    return [
+        apply_field_read_policy(row, entity_model, user_context, metadata_loader) for row in rows
+    ]
+
+
+def hidden_content(
+    processed: dict[str, Any],
+    submitted: dict[str, Any],
+    supplied: dict[str, Any],
+    entity_model: EntityModel,
+    user_context: UserContext | None,
+) -> dict[str, Any] | None:
+    """The hidden part of what a warning token covers; None if nothing is hidden.
+
+    The caller sees the processed record without these values, so the token has to
+    notice when one is about to be saved differently. A value filled in from the
+    clock alone is new each time: for that one, the rule that filled it counts.
+
+    What the caller sent is kept apart from the values it became. Otherwise
+    sending the right guess at a stored value would be accepted, and confirm it.
+
+    Args:
+        processed: The record to save, defaults applied
+        submitted: The record before defaults (on update, merged with the stored one)
+        supplied: The caller's own data, after any write policy
+    """
+    hidden = unreadable_fields(entity_model, user_context)
+    if not hidden:
+        return None
+    values, clock = {}, {}
+    for name in hidden & processed.keys():
+        filled_in = processed[name] != submitted.get(name)
+        if filled_in and (rules := _clock_rules(entity_model, name)):
+            clock[name] = rules
+        else:
+            values[name] = processed[name]
+    sent = {name: value for name, value in supplied.items() if name in hidden}
+    return {"values": values, "clock": clock, "sent": sent}
+
+
+def _clock_rules(entity_model: EntityModel, name: str) -> list[str]:
+    """What fills a field in, if none of it reads the record or the user; else []."""
+    field = next((f for f in entity_model.fields if f.name == name), None)
+    if field is None or (field.default is not None and not field.auto):
+        return []
+    rules = []
+    for default in entity_model.defaults:
+        if default.field == name:
+            if default.when or not default.expression or _reads_data(default.expression):
+                return []
+            rules.append(default.expression)
+    return [*rules, "now"] if field.auto == "now" else rules
+
+
+def _reads_data(expression: str) -> bool:
+    """Whether an expression reads a field, a whole record or the user context."""
+    try:
+        return _has_identifier(parse(expression))
+    except (LexerError, ParseError):
+        return True
+
+
+def _has_identifier(node: Any) -> bool:
+    """Whether a parsed expression names anything but functions, at any depth."""
+    if isinstance(node, Identifier):
+        return True
+    if isinstance(node, ASTNode):
+        return any(_has_identifier(child) for child in vars(node).values())
+    if isinstance(node, dict):
+        return any(_has_identifier(child) for child in node.values())
+    return isinstance(node, list) and any(_has_identifier(child) for child in node)
 
 
 def apply_field_write_policy(

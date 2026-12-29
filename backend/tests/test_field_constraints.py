@@ -535,6 +535,51 @@ class TestPicklistValidation:
         assert len(errors) == 0
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "field_type, value",
+        [
+            ("picklist", "gone"),
+            ("multi_picklist", ["gone", "a", "lost"]),
+            ("multi_picklist", "gone"),
+        ],
+    )
+    async def test_hidden_value_is_not_quoted(self, query_service, field_type, value):
+        """The value still fails, once, whatever it holds (MF-057)."""
+        validator = FieldConstraintValidator(
+            field=make_field(field_type=field_type, options=[{"value": "a", "label": "A"}])
+        )
+        ctx = make_ctx({"testField": value})
+        ctx.hidden_fields = {"testField"}
+        errors = await validator.validate(ctx, query_service)
+        assert [(e.code, e.message) for e in errors] == [
+            ("INVALID_OPTION", "The value is not a valid option for Test Field")
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hidden", [(), {"testField"}], ids=["visible", "hidden"])
+    async def test_hiding_a_value_does_not_change_what_is_valid(self, query_service, hidden):
+        """A single-select takes one option, a multi-select a list of them (MF-057)."""
+
+        async def outcome(field_type, value):
+            options = [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]
+            field = make_field(field_type=field_type, options=options)
+            ctx = make_ctx({"testField": value})
+            ctx.hidden_fields = hidden
+            try:
+                errors = await FieldConstraintValidator(field).validate(ctx, query_service)
+            except TypeError:  # the service reports it as FIELD_VALIDATOR_ERROR
+                return "refused"
+            return "refused" if errors else "valid"
+
+        assert await outcome("picklist", "a") == "valid"
+        assert await outcome("picklist", ["a"]) == "refused"
+        assert await outcome("picklist", ["a", "b"]) == "refused"
+        assert await outcome("picklist", {"a": 1}) == "refused"
+        assert await outcome("multi_picklist", ["a", "b"]) == "valid"
+        assert await outcome("multi_picklist", "a") == "valid"
+        assert await outcome("multi_picklist", ["a", ["b"]]) == "refused"
+
+    @pytest.mark.asyncio
     async def test_multi_picklist_some_invalid(self, query_service):
         field = make_field(
             field_type="multi_picklist",

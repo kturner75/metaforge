@@ -318,3 +318,21 @@ class TestGenerateFakeData:
         assert "error" not in result
         assert result["count"] == 4
         assert result["entity"] == "Gadget"
+
+
+def test_draft_records_follow_the_read_policy(sandbox_services, monkeypatch):
+    """Drafts leave out what the role can't read; the stored row still has it (MF-057)."""
+    yaml = _WIDGET_YAML + "permissions:\n  fieldPolicies:\n    - field: name\n      read: manager\n"
+    _draft_entity(yaml)
+    monkeypatch.setenv("METAFORGE_MCP_USER_ID", "u1")
+    monkeypatch.setenv("METAFORGE_MCP_ROLE", "user")
+    records = _generate_fake_data("Widget", count=2)["records"]
+    assert len(records) == 2
+    assert all("id" in r and "name" not in r for r in records)
+    widget = sandbox_services.metadata_loader.get_entity("Widget")
+    assert all(r["name"] for r in sandbox_services.draft_db.query(widget)["data"])
+
+    rows = _query_records("Widget")["data"]
+    assert len(rows) == 2 and all("name" not in r for r in rows)
+    by_name = {"conditions": [{"field": "name", "operator": "isNotNull"}]}
+    assert "Unknown field 'name'" in _query_records("Widget", filter=by_name)["error"]

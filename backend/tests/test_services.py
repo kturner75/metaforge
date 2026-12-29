@@ -378,6 +378,31 @@ class TestValidationService:
         result_update = await service.validate(ctx_update, validators)
         assert len(result_update.errors) == 0
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hidden, detail", [((), ": bad 42"), ({"cost"}, "")])
+    async def test_crash_detail_is_left_out_when_fields_are_hidden(
+        self, mock_query, monkeypatch, hidden, detail
+    ):
+        """The text of an exception can quote any value in the record (MF-057)."""
+
+        class Crashes:
+            async def validate(self, ctx, query):
+                raise ValueError(f"bad {ctx.record['cost']}")
+
+        service = ValidationService(mock_query)
+        monkeypatch.setattr(service, "_create_validators", lambda *args: [Crashes()])
+        ctx = ValidationContext(
+            entity_name="Order",
+            record={"cost": 42},
+            operation=Operation.UPDATE,
+            hidden_fields=hidden,
+        )
+        result = await service.validate(ctx, [], [Crashes()])
+        assert [e.message for e in result.errors] == [
+            f"Field validator error{detail}",
+            f"Validator error{detail}",
+        ]
+
 
 # =============================================================================
 # Message Interpolator Tests

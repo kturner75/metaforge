@@ -49,6 +49,13 @@ from metaforge.auth import (
     require_role,
 )
 from metaforge.auth.endpoints import create_auth_router
+from metaforge.auth.permissions import (
+    hidden_content,
+    readable_entity,
+    readable_rows,
+    readable_selection,
+    unreadable_fields,
+)
 from metaforge.views import SavedConfigStore, ViewConfigLoader
 from metaforge.views.endpoints import create_views_router
 from metaforge.layouts import LayoutLoader
@@ -636,7 +643,8 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
     auto_fields = active_lf.get_auto_fields(entity_model)
 
     # Run lifecycle (defaults + validation)
-    lifecycle = active_lf.create_lifecycle(entity_model, user_context)
+    hidden = unreadable_fields(entity_model, user_context)
+    lifecycle = active_lf.create_lifecycle(entity_model, user_context, hidden)
     result = await lifecycle.prepare(
         record=request.data,
         operation=Operation.CREATE,
@@ -661,14 +669,19 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
 
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
+        shown = apply_field_read_policy(result.record, entity_model, user_context)
+        unseen = hidden_content(
+            result.record, request.data, request.data, entity_model, user_context
+        )
         if request.acknowledgeWarnings:
             # Verify acknowledgment token
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    result.record,
+                    shown,
                     result.validation.warnings,
+                    unseen,
                 )
             except Exception:
                 return JSONResponse(
@@ -687,8 +700,9 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
             # Generate acknowledgment token and return warnings with processed record
             token = acknowledgment_service.generate_token(
                 entity,
-                result.record,
+                shown,
                 result.validation.warnings,
+                unseen,
             )
             return JSONResponse(
                 status_code=202,
@@ -697,7 +711,7 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
                     "requiresAcknowledgment": True,
                     "warnings": [w.to_dict() for w in result.validation.warnings],
                     "acknowledgmentToken": token,
-                    "data": result.record,  # Include processed record for resubmission
+                    "data": shown,  # Include processed record for resubmission
                 },
             )
 
@@ -812,7 +826,7 @@ async def get_entity(entity: str, id: str, http_request: Request) -> dict[str, A
     # Hydrate relation display values, then apply field read policy
     hydrated = active_db.hydrate_relations([result], entity_model, metadata_loader)
     record = hydrated[0] if hydrated else result
-    return {"data": apply_field_read_policy(record, entity_model, user_context)}
+    return {"data": apply_field_read_policy(record, entity_model, user_context, metadata_loader)}
 
 
 @app.put("/api/entities/{entity}/{id}")
@@ -868,7 +882,8 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
     merged_data = {**original, **request.data}
 
     # Run lifecycle
-    lifecycle = active_lf.create_lifecycle(entity_model, user_context)
+    hidden = unreadable_fields(entity_model, user_context)
+    lifecycle = active_lf.create_lifecycle(entity_model, user_context, hidden)
     result = await lifecycle.prepare(
         record=merged_data,
         operation=Operation.UPDATE,
@@ -894,13 +909,18 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
 
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
+        shown = apply_field_read_policy(result.record, entity_model, user_context)
+        unseen = hidden_content(
+            result.record, merged_data, request.data, entity_model, user_context
+        )
         if request.acknowledgeWarnings:
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    result.record,
+                    shown,
                     result.validation.warnings,
+                    unseen,
                 )
             except Exception:
                 return JSONResponse(
@@ -918,8 +938,9 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
         else:
             token = acknowledgment_service.generate_token(
                 entity,
-                result.record,
+                shown,
                 result.validation.warnings,
+                unseen,
             )
             return JSONResponse(
                 status_code=202,
@@ -928,7 +949,7 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
                     "requiresAcknowledgment": True,
                     "warnings": [w.to_dict() for w in result.validation.warnings],
                     "acknowledgmentToken": token,
-                    "data": result.record,  # Include processed record for resubmission
+                    "data": shown,  # Include processed record for resubmission
                 },
             )
 
@@ -1045,7 +1066,8 @@ async def delete_entity(entity: str, id: str, http_request: Request):
 
     if delete_validators:
         # Run validation for delete
-        lifecycle = active_lf.create_lifecycle(entity_model, user_context)
+        hidden = unreadable_fields(entity_model, user_context)
+        lifecycle = active_lf.create_lifecycle(entity_model, user_context, hidden)
         result = await lifecycle.prepare(
             record=record,
             operation=Operation.DELETE,
@@ -1164,15 +1186,17 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
 
     # Tenant-scoped entities are limited to the caller's tenant
     tenant_id = user_context.tenant_id if user_context else None
+    # The caller can only name fields their role can read
+    readable = readable_entity(entity_model, user_context)
     try:
-        sort = resolve_sort(entity_model, query.sort)
+        sort = resolve_sort(readable, query.sort)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
     try:
         result = active_db.query(
-            entity_model,
-            fields=query.fields,
+            readable,
+            fields=readable_selection(query.fields, entity_model, user_context),
             filter=with_tenant_filter(entity_model, tenant_id, query.filter),
             sort=sort,
             limit=query.limit,
@@ -1182,15 +1206,8 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
         raise HTTPException(400, str(e)) from e
 
     # Hydrate relation display values, then apply field read policy to each row
-    result["data"] = active_db.hydrate_relations(
-        result["data"],
-        entity_model,
-        metadata_loader,
-    )
-    result["data"] = [
-        apply_field_read_policy(row, entity_model, user_context)
-        for row in result["data"]
-    ]
+    rows = active_db.hydrate_relations(result["data"], entity_model, metadata_loader)
+    result["data"] = readable_rows(rows, query.fields, entity_model, user_context, metadata_loader)
 
     return result
 
@@ -1239,7 +1256,7 @@ async def aggregate_entity(
     tenant_id = user_context.tenant_id if user_context else None
     try:
         result = active_db.aggregate(
-            entity_model,
+            readable_entity(entity_model, user_context),  # only fields their role can read
             group_by=request.groupBy,
             measures=request.measures,
             filter=with_tenant_filter(entity_model, tenant_id, request.filter),

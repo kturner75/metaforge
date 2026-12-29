@@ -264,7 +264,7 @@ class ExpressionValidator(BaseValidator):
             # Expression evaluation failed - treat as validation error
             return [
                 ValidationError(
-                    message=f"Expression evaluation failed: {e}",
+                    message=f"Expression evaluation failed{ctx.error_detail(e)}",
                     code="EXPRESSION_ERROR",
                     field=self.field,
                     severity=Severity.ERROR,

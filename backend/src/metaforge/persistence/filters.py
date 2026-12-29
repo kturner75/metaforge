@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from metaforge.metadata.loader import EntityModel, is_tenant_filtered
+from metaforge.metadata.loader import EntityModel, account_entity, is_tenant_filtered
 
 GROUP_OPERATORS = ("and", "or")
 
@@ -109,6 +109,24 @@ class _TenantCondition(dict):
     """
 
 
+class _MemberCondition(_TenantCondition):
+    """Only people with a membership in the tenant; the users' own table has no tenant."""
+
+
+def _tenant_condition(entity: EntityModel, tenant_id: str | None) -> _TenantCondition | None:
+    """What limits an entity's records to one tenant; None if nothing does."""
+    account = account_entity(entity.name)
+    if account and not tenant_id:  # no tenant means no accounts, never all of them
+        return _TenantCondition(field="id", operator="in", value=[])
+    if account == "User":
+        return _MemberCondition(value=tenant_id)
+    if account == "Tenant":
+        return _TenantCondition(field="id", operator="eq", value=tenant_id)
+    if tenant_id and (account or is_tenant_filtered(entity)):
+        return _TenantCondition(field="tenantId", operator="eq", value=tenant_id)
+    return None
+
+
 def with_tenant_filter(
     entity: EntityModel, tenant_id: str | None, filter: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -116,14 +134,15 @@ def with_tenant_filter(
 
     The tenant condition is an outer "and" around the caller's whole filter, so
     the caller's own operator keeps its meaning and can't widen the result.
-    Global entities, and entities without a tenantId field, are left alone. Pass
+    Users, tenants and memberships are limited too, although they are global: to
+    the people in the tenant, the tenant itself and its own memberships. Other
+    global entities, and entities without a tenantId field, are left alone. Pass
     the full entity, not one narrowed to the caller's role.
     """
-    if not tenant_id or not is_tenant_filtered(entity):
+    own = _tenant_condition(entity, tenant_id)
+    if own is None:
         return filter
-    conditions: list[dict[str, Any]] = [
-        _TenantCondition(field="tenantId", operator="eq", value=tenant_id)
-    ]
+    conditions: list[dict[str, Any]] = [own]
     if filter:
         _group_conditions(filter)  # refuse a bare condition here, as without a tenant
         conditions.append(filter)
@@ -196,6 +215,12 @@ def _build_condition(
     column: Callable[[str], str],
     placeholder: str,
 ) -> tuple[str, list[Any]]:
+    if isinstance(condition, _MemberCondition):
+        members = (
+            f"SELECT {column('userId')} FROM {column('tenant_membership')}"
+            f" WHERE {column('tenantId')} = {placeholder}"
+        )
+        return f"{column('id')} IN ({members})", [condition["value"]]
     name = condition.get("field")
     if not isinstance(condition, _TenantCondition):
         check_field(entity, name, "filter")

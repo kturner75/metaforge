@@ -84,6 +84,16 @@ All users belong to the **Demo Company** tenant (`slug: demo`).
 
 The `notes` field on Contact has field-level policies applied — useful for manually verifying permission enforcement across the role hierarchy.
 
+### Who can manage accounts
+
+`User`, `Tenant` and `TenantMembership` are global entities, but the API and the MCP tools only reach the tenant you are signed in to:
+
+- An admin manages the people and memberships of that tenant and can update the tenant. Other roles see people's ids and names, and the tenant.
+- An account that also belongs to another tenant can't be changed or deleted. Its membership in your tenant can.
+- Add a new person with `POST /api/auth/register` and your own `tenant_id`, or create a `User` record: that person joins your tenant with the `user` role. An existing account from outside can't be added this way.
+- Create tenants with the seed script or on the server, not through the API or the MCP tools.
+- The MCP tools need `METAFORGE_MCP_USER_ID` and `METAFORGE_MCP_TENANT_ID` to reach these three entities.
+
 ### Quick login test
 
 ```bash

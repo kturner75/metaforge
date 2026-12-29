@@ -132,7 +132,7 @@ def connected_api(database):
 
 
 def _with_account(caller: Caller):
-    """Give the caller a user to work on, and clean up every user made for it."""
+    """Give the caller a user in their tenant, and clean up every user made for it."""
     caller.session.role = "admin"
     caller.mark = uuid.uuid4().hex
     caller.email = f"{caller.mark}@example.com"
@@ -140,10 +140,16 @@ def _with_account(caller: Caller):
     user = caller.loader.get_entity("User")
     row = {"id": caller.id, "email": caller.email, FIELD: HASH, "name": "Ann", "active": 1}
     caller.db.create(user, row)
+    membership = caller.loader.get_entity("TenantMembership")
+    link = {"userId": caller.id, "tenantId": caller.session.tenant, "role": "user"}
+    caller.db.create(membership, {"id": uuid.uuid4().hex, **link})
     try:
         yield caller
     finally:
         caller.db.rollback()
+        joined = {"conditions": [cond("tenantId", "eq", caller.session.tenant)]}
+        for row in caller.db.query(membership, filter=joined)["data"]:
+            caller.db.delete(membership, row["id"])
         mine = {"conditions": [cond("email", "contains", caller.mark)]}
         for row in caller.db.query(user, filter=mine)["data"]:
             caller.db.delete(user, row["id"])
@@ -187,17 +193,17 @@ def assert_no_hash(reply: dict) -> None:
 @pytest.mark.parametrize("role", ROLES)
 def test_no_role_reads_the_hash(caller, role):
     caller.session.role = role
-    mine = group("and", cond("email", "eq", caller.email))
+    mine = group("and", cond("id", "eq", caller.id))
 
     record = caller.get(caller.id)
-    assert record["data"]["email"] == caller.email
+    assert record["data"]["name"] == "Ann"
     assert_no_hash(record)
 
     rows = caller.query(filter=mine)
-    assert [row["email"] for row in rows["data"]] == [caller.email]
+    assert [row["name"] for row in rows["data"]] == ["Ann"]
     assert_no_hash(rows)
 
-    assert caller.query(filter=mine, fields=["email", FIELD])["data"] == [{"email": caller.email}]
+    assert caller.query(filter=mine, fields=["name", FIELD])["data"] == [{"name": "Ann"}]
     assert caller.query(filter=mine, fields=[FIELD])["data"] == [{}]
 
 
@@ -240,13 +246,18 @@ def test_no_user_gets_the_hash(caller):
         assert caller.http("GET", f"/api/entities/User/{caller.id}").status_code == 403
         assert caller.http("POST", "/api/query/User", {}).status_code == 403
         caller.session.role = "admin"
-    else:
-        caller.session.role = None
-    assert_no_hash(caller.get(caller.id))
-    assert_no_hash(caller.query())
+        assert_no_hash(caller.get(caller.id))
+        assert_no_hash(caller.query())
+        for place in PLACES:
+            tool, request = PLACES[place](FIELD)
+            assert f"'{FIELD}'" in getattr(caller, tool)(**request)["error"]
+        return
+    caller.session.role = None
+    refused = {"error": "Authentication required"}
+    assert caller.get(caller.id) == caller.query() == refused
     for place in PLACES:
         tool, request = PLACES[place](FIELD)
-        assert f"'{FIELD}'" in getattr(caller, tool)(**request)["error"]
+        assert getattr(caller, tool)(**request) == refused
 
 
 def test_metadata_cannot_open_the_hash_up(caller, monkeypatch):
@@ -469,4 +480,4 @@ def test_metadata_reports_the_hash_as_closed(api, role):
     fields = api._api("GET", "/api/metadata/User")["fields"]
     access = {f["name"]: f["access"] for f in fields}
     assert access[FIELD] == {"read": False, "write": False}
-    assert access["email"] == {"read": True, "write": True}
+    assert access["name"] == {"read": True, "write": True}

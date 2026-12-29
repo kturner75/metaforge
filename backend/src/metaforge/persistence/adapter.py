@@ -72,6 +72,8 @@ class PersistenceAdapter(Protocol):
         metadata_loader: Any,
     ) -> list[str]: ...
 
+    def next_id(self, entity: EntityModel, tenant_id: str | None = None) -> str: ...
+
     # Transaction management for hook system
 
     def create_no_commit(

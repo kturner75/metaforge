@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from metaforge.metadata.loader import EntityModel, MetadataLoader
+from metaforge.metadata.loader import EntityModel, MetadataLoader, account_entity
 from metaforge.metadata.status import (
     primary_status_field,
     resolve_sort,
@@ -25,6 +25,7 @@ from metaforge.validation import (
     Operation,
     Severity,
     UserContext,
+    ValidationError,
     WarningAcknowledgmentService,
     register_all_builtins,
     register_canned_validators,
@@ -47,6 +48,12 @@ from metaforge.auth import (
     get_field_access,
     require_authenticated,
     require_role,
+)
+from metaforge.auth.accounts import (
+    account_errors,
+    create_user_no_commit,
+    find_record,
+    shared_account_error,
 )
 from metaforge.auth.endpoints import create_auth_router
 from metaforge.auth.password_reset import warn_if_reset_undeliverable
@@ -594,6 +601,11 @@ def dismiss_entity_endpoint(entity: str) -> dict[str, Any]:
 # --- CRUD Endpoints ---
 
 
+def _not_valid(errors: list[ValidationError]) -> JSONResponse:
+    content = {"valid": False, "errors": [e.to_dict() for e in errors], "warnings": []}
+    return JSONResponse(status_code=422, content=content)
+
+
 class CreateRequest(BaseModel):
     """Request body for create operations."""
     data: dict[str, Any]
@@ -634,6 +646,11 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
 
     # Strip fields the user cannot write before processing
     request.data = apply_field_write_policy(request.data, entity_model, user_context)
+
+    if errors := account_errors(
+        active_db, metadata_loader, entity_model, request.data, Operation.CREATE, user_context
+    ):
+        return _not_valid(errors)
 
     # Get validation configuration
     validators = (
@@ -747,12 +764,17 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
                 },
             )
 
-    # Phase 3b: Persist (no commit yet if we have afterSave hooks)
+    # Phase 3b: Persist (no commit yet if more belongs to the same transaction)
     after_save_defs = active_lf.get_hook_definitions(entity_model, "afterSave")
     after_commit_defs = active_lf.get_hook_definitions(entity_model, "afterCommit")
-    has_post_hooks = bool(after_save_defs or after_commit_defs)
+    is_user = account_entity(entity_model.name) == "User"
+    commit_later = bool(after_save_defs or after_commit_defs) or is_user
 
-    if has_post_hooks:
+    if is_user:  # a new person joins the admin's tenant
+        saved = create_user_no_commit(
+            active_db, metadata_loader, entity_model, hook_ctx.record, tenant_id
+        )
+    elif commit_later:
         saved = active_db.create_no_commit(entity_model, hook_ctx.record, tenant_id=tenant_id)
     else:
         saved = active_db.create(entity_model, hook_ctx.record, tenant_id=tenant_id)
@@ -776,7 +798,7 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
             )
 
     # Phase 3d: Commit
-    if has_post_hooks:
+    if commit_later:
         active_db.commit()
 
     # Phase 4: afterCommit hooks (fire-and-forget)
@@ -815,7 +837,7 @@ async def get_entity(entity: str, id: str, http_request: Request) -> dict[str, A
     if not allowed:
         raise HTTPException(403, error_msg)
 
-    result = active_db.get(entity_model, id)
+    result = find_record(active_db, entity_model, id, user_context)
     if not result:
         raise HTTPException(404, "Record not found")
 
@@ -861,7 +883,7 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
     request.data = apply_field_write_policy(request.data, entity_model, user_context)
 
     # Get original record
-    original = active_db.get(entity_model, id)
+    original = find_record(active_db, entity_model, id, user_context)
     if not original:
         raise HTTPException(404, "Record not found")
 
@@ -870,6 +892,9 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
         record_tenant = original.get("tenantId")
         if record_tenant and record_tenant != user_context.tenant_id:
             raise HTTPException(404, "Record not found")
+
+    if refusal := shared_account_error(active_db, metadata_loader, entity_model, id, user_context):
+        raise HTTPException(403, refusal)
 
     # Get validation configuration
     validators = (
@@ -882,6 +907,11 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
 
     # Merge original with updates (keep original values for fields not in request)
     merged_data = {**original, **request.data}
+
+    if errors := account_errors(
+        active_db, metadata_loader, entity_model, merged_data, Operation.UPDATE, user_context
+    ):
+        return _not_valid(errors)
 
     # Run lifecycle
     hidden = unreadable_fields(entity_model, user_context)
@@ -1052,7 +1082,7 @@ async def delete_entity(entity: str, id: str, http_request: Request):
         raise HTTPException(403, error_msg)
 
     # Get record to delete
-    record = active_db.get(entity_model, id)
+    record = find_record(active_db, entity_model, id, user_context)
     if not record:
         raise HTTPException(404, "Record not found")
 
@@ -1061,6 +1091,9 @@ async def delete_entity(entity: str, id: str, http_request: Request):
         record_tenant = record.get("tenantId")
         if record_tenant and record_tenant != user_context.tenant_id:
             raise HTTPException(404, "Record not found")
+
+    if refusal := shared_account_error(active_db, metadata_loader, entity_model, id, user_context):
+        raise HTTPException(403, refusal)
 
     # Get delete validators only
     all_validators = active_lf.get_validators(entity_model)
@@ -1186,7 +1219,7 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
     if not allowed:
         raise HTTPException(403, error_msg)
 
-    # Tenant-scoped entities are limited to the caller's tenant
+    # Tenant-scoped entities and accounts are limited to the caller's tenant
     tenant_id = user_context.tenant_id if user_context else None
     # The caller can only name fields their role can read
     readable = readable_entity(entity_model, user_context)
@@ -1254,7 +1287,7 @@ async def aggregate_entity(
     if not allowed:
         raise HTTPException(403, error_msg)
 
-    # Tenant-scoped entities are limited to the caller's tenant
+    # Tenant-scoped entities and accounts are limited to the caller's tenant
     tenant_id = user_context.tenant_id if user_context else None
     try:
         result = active_db.aggregate(

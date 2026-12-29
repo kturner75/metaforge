@@ -11,8 +11,10 @@ from typing import Any
 from fastmcp import FastMCP
 
 from metaforge.auth.permissions import (
+    acknowledged_content,
     apply_field_read_policy,
     readable_entity,
+    readable_rows,
     readable_selection,
 )
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
@@ -222,10 +224,7 @@ def query_records(
     except InvalidQueryError as e:
         return {"error": str(e)}
     rows = adapter.hydrate_relations(result["data"], entity_model, svc.metadata_loader)
-    result["data"] = [
-        apply_field_read_policy(row, entity_model, user_context, svc.metadata_loader)
-        for row in rows
-    ]
+    result["data"] = readable_rows(rows, fields, entity_model, user_context, svc.metadata_loader)
     return result
 
 
@@ -397,13 +396,12 @@ async def create_record(
         }
 
     if result.validation.warnings:
-        # The token covers what the caller is shown, so it says nothing of a hidden
-        # value and still matches when one (a timestamp, say) is filled in again
         shown = apply_field_read_policy(result.record, entity_model, user_context)
+        content = acknowledged_content(shown, data, None, entity_model, user_context)
         if acknowledge_token:
             try:
                 svc.acknowledgment_service.verify_token(
-                    acknowledge_token, entity, shown, result.validation.warnings
+                    acknowledge_token, entity, content, result.validation.warnings
                 )
             except Exception:
                 return {
@@ -416,7 +414,7 @@ async def create_record(
                 }
         else:
             token = svc.acknowledgment_service.generate_token(
-                entity, shown, result.validation.warnings
+                entity, content, result.validation.warnings
             )
             return {
                 "valid": True,
@@ -498,13 +496,12 @@ async def update_record(
         }
 
     if result.validation.warnings:
-        # The token covers what the caller is shown, so it says nothing of a hidden
-        # value and still matches when one (a timestamp, say) is filled in again
         shown = apply_field_read_policy(result.record, entity_model, user_context)
+        content = acknowledged_content(shown, data, original, entity_model, user_context)
         if acknowledge_token:
             try:
                 svc.acknowledgment_service.verify_token(
-                    acknowledge_token, entity, shown, result.validation.warnings
+                    acknowledge_token, entity, content, result.validation.warnings
                 )
             except Exception:
                 return {
@@ -517,7 +514,7 @@ async def update_record(
                 }
         else:
             token = svc.acknowledgment_service.generate_token(
-                entity, shown, result.validation.warnings
+                entity, content, result.validation.warnings
             )
             return {
                 "valid": True,

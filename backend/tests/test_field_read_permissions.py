@@ -15,6 +15,7 @@ import json
 import sys
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -375,10 +376,48 @@ def test_selected_hidden_fields_are_left_out_not_refused(session):
     assert "error" in session.query(fields=["lastName", UNKNOWN])
 
 
-def test_selecting_only_hidden_fields_does_not_return_the_rest(session):
-    reply = session.query(fields=["notes", "status"])
-    assert [set(row) for row in reply["data"]] == [{"id"}, {"id"}]
-    assert reply["pagination"]["total"] == 2
+class TestSelectingOnlyHiddenFields:
+    """Each row is empty, and the rest of the query works as usual."""
+
+    @pytest.mark.parametrize("fields", [["notes"], ["notes", "status", "tenantId"]])
+    def test_rows_are_empty(self, session, fields):
+        reply = session.query(fields=fields)
+        assert reply["data"] == [{}, {}]
+        assert reply["pagination"]["total"] == 2
+
+    def test_pages_still_add_up(self, session):
+        first = session.query(fields=["notes"], limit=1)
+        assert first["data"] == [{}]
+        assert first["pagination"] == {"total": 2, "limit": 1, "offset": 0, "hasMore": True}
+        last = session.query(fields=["notes"], limit=1, offset=1)
+        assert last["data"] == [{}]
+        assert last["pagination"] == {"total": 2, "limit": 1, "offset": 1, "hasMore": False}
+        past_the_end = session.query(fields=["notes"], limit=1, offset=2)
+        assert past_the_end["data"] == []
+
+    def test_filter_and_sort_still_apply(self, session):
+        ames = group("and", cond("lastName", "eq", "Ames"))
+        assert session.query(fields=["notes"], filter=ames)["data"] == [{}]
+        assert "Unknown" in session.query(fields=["notes"], sort=[{"field": "status"}])["error"]
+        assert "Unknown" in session.query(fields=["notes", UNKNOWN])["error"]
+
+    def test_a_hidden_primary_key(self, session, monkeypatch):
+        policies = session.loader.get_entity("Contact").permissions.field_policies
+        monkeypatch.setitem(policies, "id", FieldPermissions(read="manager"))
+        assert session.query(fields=["notes"])["data"] == [{}, {}]
+        assert session.query(fields=["id"])["data"] == [{}, {}]
+        by_name = [{"field": "lastName"}]
+        rows = session.query(fields=["id", "lastName"], sort=by_name)["data"]
+        assert rows == [{"lastName": "Ames"}, {"lastName": "Bell"}]
+
+    def test_every_field_hidden(self, session, monkeypatch):
+        contact = session.loader.get_entity("Contact")
+        for field in contact.fields:
+            policy = FieldPermissions(read="manager")
+            monkeypatch.setitem(contact.permissions.field_policies, field.name, policy)
+        reply = session.query(fields=["id", "lastName"])
+        assert reply["data"] == [{}, {}]
+        assert reply["pagination"]["total"] == 2
 
 
 def test_get_leaves_hidden_fields_out(session):
@@ -420,6 +459,11 @@ def test_saved_records_leave_hidden_fields_out(session):
 # ---------------------------------------------------------------------------
 
 
+def assert_refused(reply: dict) -> None:
+    assert [e["code"] for e in reply["errors"]] == ["ACKNOWLEDGMENT_INVALID"]
+    assert_nothing_hidden(reply)
+
+
 class TestAcknowledgment:
     """The warning reply holds nothing hidden, and acknowledging it still saves."""
 
@@ -454,22 +498,80 @@ class TestAcknowledgment:
     def test_changed_data_needs_a_new_review(self, session):
         warned = session.update(session.bell, {"lastName": "Bello"})
         changed = {**warned["data"], "lastName": "Belli"}
-        reply = session.update(session.bell, changed, warned["acknowledgmentToken"])
-        assert [e["code"] for e in reply["errors"]] == ["ACKNOWLEDGMENT_INVALID"]
+        assert_refused(session.update(session.bell, changed, warned["acknowledgmentToken"]))
         assert stored(session, session.bell)["lastName"] == "Bell"
 
-    def test_the_token_says_nothing_of_a_hidden_value(self, session):
-        """Two records that look the same to the caller get the same content hash."""
-
-        def content_hash() -> str:
-            reply = session.update(session.bell, {"lastName": "Bello"})
-            return reply["acknowledgmentToken"].split(".")[1]
-
-        before = content_hash()
+    def test_a_stored_hidden_value_that_changed_needs_a_new_review(self, session):
+        warned = session.update(session.bell, {"lastName": "Bello"})
         contact = session.loader.get_entity("Contact")
-        # The save stamps a hidden updatedAt too
-        session.db.update(contact, session.bell, {"notes": "another-note"})
-        assert content_hash() == before
+        # Without updatedAt the save isn't stamped, so the note is all that differs
+        unstamped = replace(contact, fields=[f for f in contact.fields if f.name != "updatedAt"])
+        session.db.update(unstamped, session.bell, {"notes": "changed-meanwhile"})
+        reply = session.update(session.bell, warned["data"], warned["acknowledgmentToken"])
+        assert_refused(reply)
+        after = stored(session, session.bell)
+        assert (after["lastName"], after["notes"]) == ("Bell", "changed-meanwhile")
+
+    def test_another_tenant_cannot_use_the_token(self, session, monkeypatch):
+        """The record shown is the same in both tenants, because tenantId is hidden."""
+        warned = session.create({"firstName": "Cy", "lastName": "Cole"})
+        other = f"{session.tenant}-other"
+        monkeypatch.setattr(session, "tenant", other)
+        monkeypatch.setenv("METAFORGE_MCP_TENANT_ID", other)
+        assert_refused(session.create(warned["data"], warned["acknowledgmentToken"]))
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+class TestAcknowledgingAHiddenInput:
+    """The caller sends a field they can't read along with the rest.
+
+    The API ignores it, as the write policy says. The MCP tools take it, so there
+    it has to be the same both times.
+    """
+
+    def start(self, session, operation, **hidden):
+        if operation == "create":
+            data = {"firstName": "Cy", "lastName": "Cole", **hidden}
+            save = session.create
+        else:
+            data = {"lastName": "Bello", **hidden}
+
+            def save(data, token=None):
+                return session.update(session.bell, data, token)
+
+        warned = save(data)
+        assert warned["requiresAcknowledgment"] is True
+        assert_nothing_hidden(warned["data"])
+        assert "first-note" not in json.dumps(warned)
+        return warned["data"], lambda data: save(data, warned["acknowledgmentToken"])
+
+    def test_the_same_value_saves(self, session, operation):
+        shown, acknowledge = self.start(session, operation, notes="first-note")
+        saved = acknowledge({**shown, "notes": "first-note"})["data"]
+        assert_nothing_hidden(saved)
+        before = None if operation == "create" else SECRET
+        kept = "first-note" if isinstance(session, McpSession) else before
+        assert stored(session, saved["id"])["notes"] == kept
+
+    # A new value, one left out, and the value already stored
+    @pytest.mark.parametrize("second", [{"notes": "second-note"}, {}, {"notes": SECRET}])
+    def test_a_changed_value_needs_a_new_review(self, session, operation, second):
+        shown, acknowledge = self.start(session, operation, notes="first-note")
+        reply = acknowledge({**shown, **second})
+        if isinstance(session, McpSession):
+            assert_refused(reply)
+        else:
+            assert stored(session, reply["data"]["id"])["notes"] != "second-note"
+
+    @pytest.mark.parametrize("added", ["second-note", SECRET])
+    def test_a_value_sent_only_the_second_time(self, session, operation, added):
+        """Refused even when it equals the stored one, or the reply would confirm it."""
+        shown, acknowledge = self.start(session, operation)
+        reply = acknowledge({**shown, "notes": added})
+        if isinstance(session, McpSession):
+            assert_refused(reply)
+        else:
+            assert stored(session, reply["data"]["id"])["notes"] in (None, SECRET)
 
 
 # ---------------------------------------------------------------------------

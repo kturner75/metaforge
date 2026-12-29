@@ -49,7 +49,12 @@ from metaforge.auth import (
     require_role,
 )
 from metaforge.auth.endpoints import create_auth_router
-from metaforge.auth.permissions import readable_entity, readable_selection
+from metaforge.auth.permissions import (
+    acknowledged_content,
+    readable_entity,
+    readable_rows,
+    readable_selection,
+)
 from metaforge.views import SavedConfigStore, ViewConfigLoader
 from metaforge.views.endpoints import create_views_router
 from metaforge.layouts import LayoutLoader
@@ -662,16 +667,15 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
 
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
-        # The token covers what the caller is shown, so it says nothing of a hidden
-        # value and still matches when one (a timestamp, say) is filled in again
         shown = apply_field_read_policy(result.record, entity_model, user_context)
+        content = acknowledged_content(shown, request.data, None, entity_model, user_context)
         if request.acknowledgeWarnings:
             # Verify acknowledgment token
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    shown,
+                    content,
                     result.validation.warnings,
                 )
             except Exception:
@@ -691,7 +695,7 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
             # Generate acknowledgment token and return warnings with processed record
             token = acknowledgment_service.generate_token(
                 entity,
-                shown,
+                content,
                 result.validation.warnings,
             )
             return JSONResponse(
@@ -898,15 +902,14 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
 
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
-        # The token covers what the caller is shown, so it says nothing of a hidden
-        # value and still matches when one (a timestamp, say) is filled in again
         shown = apply_field_read_policy(result.record, entity_model, user_context)
+        content = acknowledged_content(shown, request.data, original, entity_model, user_context)
         if request.acknowledgeWarnings:
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    shown,
+                    content,
                     result.validation.warnings,
                 )
             except Exception:
@@ -925,7 +928,7 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
         else:
             token = acknowledgment_service.generate_token(
                 entity,
-                shown,
+                content,
                 result.validation.warnings,
             )
             return JSONResponse(
@@ -1191,15 +1194,8 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
         raise HTTPException(400, str(e)) from e
 
     # Hydrate relation display values, then apply field read policy to each row
-    result["data"] = active_db.hydrate_relations(
-        result["data"],
-        entity_model,
-        metadata_loader,
-    )
-    result["data"] = [
-        apply_field_read_policy(row, entity_model, user_context, metadata_loader)
-        for row in result["data"]
-    ]
+    rows = active_db.hydrate_relations(result["data"], entity_model, metadata_loader)
+    result["data"] = readable_rows(rows, query.fields, entity_model, user_context, metadata_loader)
 
     return result
 

@@ -76,6 +76,16 @@ class TestTokenGeneration:
         parts2 = token2.split(".")
         assert parts1[1] == parts2[1]  # Content hash should match
 
+    def test_content_hash_is_keyed(self, service, sample_warnings):
+        """Without the key, nobody can check a guess at the record against the token."""
+        record = {"id": "123", "discountPercent": 50}
+        other = WarningAcknowledgmentService(secret_key="another-secret-key")
+
+        token1 = service.generate_token("Order", record, sample_warnings)
+        token2 = other.generate_token("Order", record, sample_warnings)
+
+        assert token1.split(".")[1] != token2.split(".")[1]
+
     def test_different_data_generates_different_token(self, service, sample_warnings):
         token1 = service.generate_token(
             "Order",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from metaforge.validation import UserContext
 
@@ -216,13 +216,13 @@ def readable_selection(
     """The fields a query asked for, less the ones the user's role cannot read.
 
     A selected field is left out of the result rather than refused (ADR-0010).
-    When none are left, only the primary key is selected: an empty selection
-    would mean every field.
+    When none are left the query reads every field, as with no selection, and
+    readable_rows() empties the rows.
     """
     if not fields:
         return fields
     hidden = unreadable_fields(entity_model, user_context)
-    return [name for name in fields if name not in hidden] or [entity_model.primary_key]
+    return [name for name in fields if name not in hidden]
 
 
 def apply_field_read_policy(
@@ -260,6 +260,57 @@ def apply_field_read_policy(
                 result.pop(f"{field.name}_display", None)
 
     return result
+
+
+def readable_rows(
+    rows: list[dict],
+    fields: list[str] | None,
+    entity_model: EntityModel,
+    user_context: UserContext | None,
+    metadata_loader: MetadataLoader,
+) -> list[dict]:
+    """A query's hydrated rows without what the user's role cannot read.
+
+    ``fields`` is the caller's own selection. If they can read none of it, each
+    row is empty, so the count and the pages still add up.
+    """
+    if fields and not readable_selection(fields, entity_model, user_context):
+        return [{} for _ in rows]
+    return [
+        apply_field_read_policy(row, entity_model, user_context, metadata_loader) for row in rows
+    ]
+
+
+def acknowledged_content(
+    shown: dict[str, Any],
+    supplied: dict[str, Any],
+    stored: dict[str, Any] | None,
+    entity_model: EntityModel,
+    user_context: UserContext | None,
+) -> dict[str, Any]:
+    """What a warning token covers: the record shown, and the hidden values behind it.
+
+    Hidden values are the ones the caller sent and the ones already stored. Those
+    the server fills in follow from these, the caller and the clock, so they are
+    left out: a timestamp differs each time. Sent and stored values are kept
+    apart, so sending the right guess at a stored value still changes the content.
+
+    Args:
+        shown: The processed record, after the read policy
+        supplied: The caller's data, after any write policy
+        stored: The record before an update, None on create
+    """
+    hidden = unreadable_fields(entity_model, user_context)
+    if not hidden:
+        return shown
+    return {
+        "shown": shown,
+        "supplied": {k: v for k, v in supplied.items() if k in hidden},
+        "stored": {k: v for k, v in (stored or {}).items() if k in hidden},
+        "caller": [user_context.user_id, user_context.tenant_id, user_context.roles]
+        if user_context
+        else None,
+    }
 
 
 def apply_field_write_policy(

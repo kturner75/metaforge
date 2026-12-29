@@ -95,9 +95,11 @@ class WarningAcknowledgmentService:
         """
         expires_at = int(time.time()) + self.ttl_seconds
 
-        # Create content hash that binds token to specific data + warnings
+        # Create content hash that binds token to specific data + warnings. It is
+        # keyed because the data can hold values the caller may not read: a guess
+        # at one could be checked against a plain hash.
         content = self._create_content_string(entity, record, warnings)
-        content_hash = self._hash(content)[:16]
+        content_hash = self._sign(content)[:16]
 
         # Create signature
         payload = f"{expires_at}.{content_hash}"
@@ -143,7 +145,7 @@ class WarningAcknowledgmentService:
 
         # Verify content hash matches current data
         content = self._create_content_string(entity, record, warnings)
-        expected_hash = self._hash(content)[:16]
+        expected_hash = self._sign(content)[:16]
         if parsed.content_hash != expected_hash:
             raise DataChangedError(
                 "Record data or warnings have changed since acknowledgment"
@@ -186,10 +188,6 @@ class WarningAcknowledgmentService:
         warnings_str = json.dumps(warning_codes)
 
         return f"{entity}:{record_str}:{warnings_str}"
-
-    def _hash(self, content: str) -> str:
-        """Create SHA-256 hash of content."""
-        return hashlib.sha256(content.encode()).hexdigest()
 
     def _sign(self, payload: str) -> str:
         """Create HMAC signature of payload."""

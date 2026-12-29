@@ -87,6 +87,9 @@ class ApiSession:
         body = {"data": data, "acknowledgeWarnings": token}
         return self._call("PUT", f"/api/entities/Contact/{id}", body)
 
+    def delete(self, id: str) -> dict:
+        return self._call("DELETE", f"/api/entities/Contact/{id}")
+
 
 class McpSession:
     """Calls the tools through FastMCP, as a connected client does."""
@@ -128,6 +131,9 @@ class McpSession:
 
     def update(self, id: str, data: dict, token: str | None = None) -> dict:
         return self._call("update_record", id=id, data=data, acknowledge_token=token)
+
+    def delete(self, id: str) -> dict:
+        return self._call("delete_record", id=id)
 
 
 @contextmanager
@@ -572,6 +578,62 @@ class TestAcknowledgingAHiddenInput:
             assert_refused(reply)
         else:
             assert stored(session, reply["data"]["id"])["notes"] in (None, SECRET)
+
+
+# ---------------------------------------------------------------------------
+# Validation messages
+# ---------------------------------------------------------------------------
+
+
+class TestMessages:
+    """A hidden value in a message is blank, as a field without a value is."""
+
+    TEMPLATE = "{notes:label}=[{notes}|{notes:raw}|{original.notes}|{status}] {email}"
+
+    def use(self, session, monkeypatch, severity: str, on: list[str]) -> None:
+        rule = ValidatorConfig(
+            type="expression",
+            params={"rule": f'notes != "{SECRET}"'},  # so it only fails if it reads the note
+            message=self.TEMPLATE,
+            code="NOTED",
+            severity=severity,
+            on=on,
+        )
+        monkeypatch.setattr(session.loader.get_entity("Contact"), "validators", [rule])
+
+    @pytest.mark.parametrize("severity", ["warning", "error"])
+    def test_update(self, session, monkeypatch, severity):
+        self.use(session, monkeypatch, severity, ["update"])
+        reply = session.update(session.bell, {"firstName": "Bo"})
+        messages = [m["message"] for m in reply[f"{severity}s"]]
+        assert messages == ["Notes=[|||] ann@example.com"]
+        assert SECRET not in json.dumps(reply)
+
+        session.role = "manager"
+        reply = session.update(session.bell, {"firstName": "Bo"})
+        messages = [m["message"] for m in reply[f"{severity}s"]]
+        assert messages == [f"Notes=[{SECRET}|{SECRET}|{SECRET}|Lead] ann@example.com"]
+
+    def test_a_refused_acknowledgment(self, session, monkeypatch):
+        self.use(session, monkeypatch, "warning", ["update"])
+        reply = session.update(session.bell, {"firstName": "Bo"}, "1.2.3")
+        assert_refused(reply)
+        assert [w["message"] for w in reply["warnings"]] == ["Notes=[|||] ann@example.com"]
+
+    def test_delete(self, session, monkeypatch):
+        contact = session.loader.get_entity("Contact")
+        monkeypatch.setattr(contact.permissions, "delete", "user")
+        self.use(session, monkeypatch, "error", ["delete"])
+        reply = session.delete(session.bell)
+        assert [e["message"] for e in reply["errors"]] == ["Notes=[|||] ann@example.com"]
+
+    def test_text_the_caller_sent_is_not_filled_in_with_hidden_values(self, session, monkeypatch):
+        """A message can quote the caller's own value, placeholders and all."""
+        policies = session.loader.get_entity("Contact").permissions.field_policies
+        monkeypatch.delitem(policies, "status")
+        reply = session.update(session.bell, {"status": "{notes:raw}{original.notes}"})
+        assert [e["field"] for e in reply["errors"]] == ["status"]
+        assert SECRET not in json.dumps(reply)
 
 
 # ---------------------------------------------------------------------------

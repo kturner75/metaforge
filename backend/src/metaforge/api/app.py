@@ -54,6 +54,7 @@ from metaforge.auth.permissions import (
     readable_entity,
     readable_rows,
     readable_selection,
+    unreadable_fields,
 )
 from metaforge.views import SavedConfigStore, ViewConfigLoader
 from metaforge.views.endpoints import create_views_router
@@ -642,7 +643,8 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
     auto_fields = active_lf.get_auto_fields(entity_model)
 
     # Run lifecycle (defaults + validation)
-    lifecycle = active_lf.create_lifecycle(entity_model, user_context)
+    hidden = unreadable_fields(entity_model, user_context)
+    lifecycle = active_lf.create_lifecycle(entity_model, user_context, hidden)
     result = await lifecycle.prepare(
         record=request.data,
         operation=Operation.CREATE,
@@ -876,7 +878,8 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
     merged_data = {**original, **request.data}
 
     # Run lifecycle
-    lifecycle = active_lf.create_lifecycle(entity_model, user_context)
+    hidden = unreadable_fields(entity_model, user_context)
+    lifecycle = active_lf.create_lifecycle(entity_model, user_context, hidden)
     result = await lifecycle.prepare(
         record=merged_data,
         operation=Operation.UPDATE,
@@ -1055,7 +1058,8 @@ async def delete_entity(entity: str, id: str, http_request: Request):
 
     if delete_validators:
         # Run validation for delete
-        lifecycle = active_lf.create_lifecycle(entity_model, user_context)
+        hidden = unreadable_fields(entity_model, user_context)
+        lifecycle = active_lf.create_lifecycle(entity_model, user_context, hidden)
         result = await lifecycle.prepare(
             record=record,
             operation=Operation.DELETE,

@@ -8,6 +8,7 @@ This module provides the main services that orchestrate the entity lifecycle:
 
 import asyncio
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -359,6 +360,8 @@ class MessageInterpolator:
     - {fieldName:raw} - Raw stored value
     - {fieldName:label} - Field's display label
     - {original.fieldName} - Original value (for updates)
+
+    A field in ``hidden_fields`` reads as if it had no value; its label still shows.
     """
 
     # Pattern: {[original.]fieldName[:modifier]}
@@ -371,6 +374,7 @@ class MessageInterpolator:
         field_labels: dict[str, str] | None = None,
         field_options: dict[str, list[dict[str, str]]] | None = None,
         locale: str = "en-US",
+        hidden_fields: Collection[str] = (),
     ):
         """Initialize the interpolator.
 
@@ -378,10 +382,12 @@ class MessageInterpolator:
             field_labels: Dict of field_name -> display label
             field_options: Dict of field_name -> list of {value, label} for picklists
             locale: Locale for formatting
+            hidden_fields: Fields whose values the reader of the message may not see
         """
         self.field_labels = field_labels or {}
         self.field_options = field_options or {}
         self.locale = locale
+        self.hidden_fields = hidden_fields
 
     def interpolate(
         self,
@@ -410,7 +416,7 @@ class MessageInterpolator:
             if source is None:
                 return ""
 
-            value = source.get(field_name)
+            value = None if field_name in self.hidden_fields else source.get(field_name)
 
             if modifier == "label":
                 return self._get_label(field_name)

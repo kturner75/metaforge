@@ -16,6 +16,7 @@ from metaforge.auth.permissions import (
     readable_entity,
     readable_rows,
     readable_selection,
+    unreadable_fields,
 )
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
 from metaforge.metadata.status import (
@@ -376,7 +377,8 @@ async def create_record(
     )
     auto_fields = lf.get_auto_fields(entity_model)
 
-    lifecycle = lf.create_lifecycle(entity_model, user_context)
+    hidden = unreadable_fields(entity_model, user_context)
+    lifecycle = lf.create_lifecycle(entity_model, user_context, hidden)
     result = await lifecycle.prepare(
         record=data,
         operation=Operation.CREATE,
@@ -475,7 +477,8 @@ async def update_record(
     defaults = lf.get_defaults(entity_model)  # No static defaults on update
     auto_fields = lf.get_auto_fields(entity_model)
 
-    lifecycle = lf.create_lifecycle(entity_model, user_context)
+    hidden = unreadable_fields(entity_model, user_context)
+    lifecycle = lf.create_lifecycle(entity_model, user_context, hidden)
     result = await lifecycle.prepare(
         record=merged_data,
         operation=Operation.UPDATE,
@@ -559,7 +562,8 @@ async def delete_record(entity: str, id: str) -> dict[str, Any]:
     delete_validators = [v for v in all_validators if Operation.DELETE in v.on]
 
     if delete_validators:
-        lifecycle = lf.create_lifecycle(entity_model, user_context)
+        hidden = unreadable_fields(entity_model, user_context)
+        lifecycle = lf.create_lifecycle(entity_model, user_context, hidden)
         result = await lifecycle.prepare(
             record=record,
             operation=Operation.DELETE,

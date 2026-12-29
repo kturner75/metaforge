@@ -8,6 +8,7 @@ This module bridges the gap between:
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any
 
 from metaforge.metadata.loader import (
@@ -223,11 +224,14 @@ def get_hierarchy_validators(entity: EntityModel) -> list[ValidatorDefinition]:
     return validators
 
 
-def create_message_interpolator(entity: EntityModel) -> MessageInterpolator:
+def create_message_interpolator(
+    entity: EntityModel, hidden_fields: Collection[str] = ()
+) -> MessageInterpolator:
     """Message interpolator that knows an entity's field labels and options."""
     return MessageInterpolator(
         field_labels=get_field_labels(entity),
         field_options=get_field_options(entity),
+        hidden_fields=hidden_fields,
     )
 
 
@@ -355,9 +359,14 @@ class EntityLifecycleFactory:
         self,
         entity: EntityModel,
         user_context: UserContext | None = None,
+        hidden_fields: Collection[str] = (),
     ) -> EntityLifecycle:
-        """Create an EntityLifecycle configured for the given entity."""
-        interpolator = create_message_interpolator(entity)
+        """Create an EntityLifecycle configured for the given entity.
+
+        Validation reads every field. ``hidden_fields`` are only left out of the
+        messages, for a user whose role can't read them.
+        """
+        interpolator = create_message_interpolator(entity, hidden_fields)
 
         # Create services
         defaulting_service = DefaultingService(user_context)

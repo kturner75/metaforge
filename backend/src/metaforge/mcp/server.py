@@ -17,6 +17,7 @@ from metaforge.auth.permissions import (
     readable_rows,
     readable_selection,
     unreadable_fields,
+    without_secret_fields,
 )
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
 from metaforge.metadata.status import (
@@ -363,6 +364,7 @@ async def create_record(
         return {"error": f"Entity '{entity}' not found"}
 
     user_context = get_mcp_user_context()
+    data = without_secret_fields(data, entity_model)
 
     # Validation pipeline (same as app.py create_entity)
     lf = _resolve_lifecycle(svc, entity_model)
@@ -466,6 +468,7 @@ async def update_record(
             return {"error": f"Record '{id}' not found in {entity}"}
 
     # Merge original with updates
+    data = without_secret_fields(data, entity_model)
     merged_data = {**original, **data}
 
     lf = _resolve_lifecycle(svc, entity_model)

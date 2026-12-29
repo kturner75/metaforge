@@ -10,6 +10,11 @@ from typing import Any
 
 from fastmcp import FastMCP
 
+from metaforge.auth.permissions import (
+    apply_field_read_policy,
+    readable_entity,
+    readable_selection,
+)
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
 from metaforge.metadata.status import (
     primary_status_field,
@@ -196,17 +201,19 @@ def query_records(
         return {"error": f"Entity '{entity}' not found"}
 
     user_context = get_mcp_user_context()
+    # The caller can only name fields their role can read
+    readable = readable_entity(entity_model, user_context)
 
     try:
-        sort = resolve_sort(entity_model, sort)
+        sort = resolve_sort(readable, sort)
     except ValueError as e:
         return {"error": str(e)}
 
     adapter = _resolve_adapter(svc, entity_model)
     try:
         result = adapter.query(
-            entity_model,
-            fields=fields,
+            readable,
+            fields=readable_selection(fields, entity_model, user_context),
             filter=_apply_tenant_filter(entity_model, user_context, filter),
             sort=sort,
             limit=limit,
@@ -214,9 +221,11 @@ def query_records(
         )
     except InvalidQueryError as e:
         return {"error": str(e)}
-    result["data"] = adapter.hydrate_relations(
-        result["data"], entity_model, svc.metadata_loader
-    )
+    rows = adapter.hydrate_relations(result["data"], entity_model, svc.metadata_loader)
+    result["data"] = [
+        apply_field_read_policy(row, entity_model, user_context, svc.metadata_loader)
+        for row in rows
+    ]
     return result
 
 
@@ -245,7 +254,10 @@ def get_record(entity: str, id: str) -> dict[str, Any]:
             return {"error": f"Record '{id}' not found in {entity}"}
 
     hydrated = adapter.hydrate_relations([record], entity_model, svc.metadata_loader)
-    return {"data": hydrated[0] if hydrated else record}
+    record = hydrated[0] if hydrated else record
+    return {
+        "data": apply_field_read_policy(record, entity_model, user_context, svc.metadata_loader)
+    }
 
 
 @mcp.tool()
@@ -276,7 +288,7 @@ def aggregate_records(
 
     try:
         return _resolve_adapter(svc, entity_model).aggregate(
-            entity_model,
+            readable_entity(entity_model, user_context),  # only fields their role can read
             group_by=group_by,
             measures=measures,
             filter=_apply_tenant_filter(entity_model, user_context, filter),
@@ -385,10 +397,13 @@ async def create_record(
         }
 
     if result.validation.warnings:
+        # The token covers what the caller is shown, so it says nothing of a hidden
+        # value and still matches when one (a timestamp, say) is filled in again
+        shown = apply_field_read_policy(result.record, entity_model, user_context)
         if acknowledge_token:
             try:
                 svc.acknowledgment_service.verify_token(
-                    acknowledge_token, entity, result.record, result.validation.warnings
+                    acknowledge_token, entity, shown, result.validation.warnings
                 )
             except Exception:
                 return {
@@ -401,19 +416,19 @@ async def create_record(
                 }
         else:
             token = svc.acknowledgment_service.generate_token(
-                entity, result.record, result.validation.warnings
+                entity, shown, result.validation.warnings
             )
             return {
                 "valid": True,
                 "requiresAcknowledgment": True,
                 "warnings": [w.to_dict() for w in result.validation.warnings],
                 "acknowledgmentToken": token,
-                "data": result.record,
+                "data": shown,
             }
 
     tenant_id = user_context.tenant_id if user_context else None
     saved = _resolve_adapter(svc, entity_model).create(entity_model, result.record, tenant_id=tenant_id)
-    return {"data": saved}
+    return {"data": apply_field_read_policy(saved, entity_model, user_context)}
 
 
 @mcp.tool()
@@ -483,10 +498,13 @@ async def update_record(
         }
 
     if result.validation.warnings:
+        # The token covers what the caller is shown, so it says nothing of a hidden
+        # value and still matches when one (a timestamp, say) is filled in again
+        shown = apply_field_read_policy(result.record, entity_model, user_context)
         if acknowledge_token:
             try:
                 svc.acknowledgment_service.verify_token(
-                    acknowledge_token, entity, result.record, result.validation.warnings
+                    acknowledge_token, entity, shown, result.validation.warnings
                 )
             except Exception:
                 return {
@@ -499,18 +517,18 @@ async def update_record(
                 }
         else:
             token = svc.acknowledgment_service.generate_token(
-                entity, result.record, result.validation.warnings
+                entity, shown, result.validation.warnings
             )
             return {
                 "valid": True,
                 "requiresAcknowledgment": True,
                 "warnings": [w.to_dict() for w in result.validation.warnings],
                 "acknowledgmentToken": token,
-                "data": result.record,
+                "data": shown,
             }
 
     saved = adapter.update(entity_model, id, result.record)
-    return {"data": saved}
+    return {"data": apply_field_read_policy(saved, entity_model, user_context)}
 
 
 @mcp.tool()
@@ -787,6 +805,8 @@ def generate_fake_data(
             locale=locale,
             seed=seed,
         )
+        user_context = get_mcp_user_context()
+        records = [apply_field_read_policy(r, entity_model, user_context) for r in records]
         return {"generated": True, "entity": entity, "count": len(records), "records": records}
     except Exception as e:
         return {"error": f"Fake data generation failed: {e}"}

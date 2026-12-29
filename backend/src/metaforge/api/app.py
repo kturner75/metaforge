@@ -49,6 +49,7 @@ from metaforge.auth import (
     require_role,
 )
 from metaforge.auth.endpoints import create_auth_router
+from metaforge.auth.permissions import readable_entity, readable_selection
 from metaforge.views import SavedConfigStore, ViewConfigLoader
 from metaforge.views.endpoints import create_views_router
 from metaforge.layouts import LayoutLoader
@@ -661,13 +662,16 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
 
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
+        # The token covers what the caller is shown, so it says nothing of a hidden
+        # value and still matches when one (a timestamp, say) is filled in again
+        shown = apply_field_read_policy(result.record, entity_model, user_context)
         if request.acknowledgeWarnings:
             # Verify acknowledgment token
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    result.record,
+                    shown,
                     result.validation.warnings,
                 )
             except Exception:
@@ -687,7 +691,7 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
             # Generate acknowledgment token and return warnings with processed record
             token = acknowledgment_service.generate_token(
                 entity,
-                result.record,
+                shown,
                 result.validation.warnings,
             )
             return JSONResponse(
@@ -697,7 +701,7 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
                     "requiresAcknowledgment": True,
                     "warnings": [w.to_dict() for w in result.validation.warnings],
                     "acknowledgmentToken": token,
-                    "data": result.record,  # Include processed record for resubmission
+                    "data": shown,  # Include processed record for resubmission
                 },
             )
 
@@ -812,7 +816,7 @@ async def get_entity(entity: str, id: str, http_request: Request) -> dict[str, A
     # Hydrate relation display values, then apply field read policy
     hydrated = active_db.hydrate_relations([result], entity_model, metadata_loader)
     record = hydrated[0] if hydrated else result
-    return {"data": apply_field_read_policy(record, entity_model, user_context)}
+    return {"data": apply_field_read_policy(record, entity_model, user_context, metadata_loader)}
 
 
 @app.put("/api/entities/{entity}/{id}")
@@ -894,12 +898,15 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
 
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
+        # The token covers what the caller is shown, so it says nothing of a hidden
+        # value and still matches when one (a timestamp, say) is filled in again
+        shown = apply_field_read_policy(result.record, entity_model, user_context)
         if request.acknowledgeWarnings:
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    result.record,
+                    shown,
                     result.validation.warnings,
                 )
             except Exception:
@@ -918,7 +925,7 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
         else:
             token = acknowledgment_service.generate_token(
                 entity,
-                result.record,
+                shown,
                 result.validation.warnings,
             )
             return JSONResponse(
@@ -928,7 +935,7 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
                     "requiresAcknowledgment": True,
                     "warnings": [w.to_dict() for w in result.validation.warnings],
                     "acknowledgmentToken": token,
-                    "data": result.record,  # Include processed record for resubmission
+                    "data": shown,  # Include processed record for resubmission
                 },
             )
 
@@ -1164,15 +1171,17 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
 
     # Tenant-scoped entities are limited to the caller's tenant
     tenant_id = user_context.tenant_id if user_context else None
+    # The caller can only name fields their role can read
+    readable = readable_entity(entity_model, user_context)
     try:
-        sort = resolve_sort(entity_model, query.sort)
+        sort = resolve_sort(readable, query.sort)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
     try:
         result = active_db.query(
-            entity_model,
-            fields=query.fields,
+            readable,
+            fields=readable_selection(query.fields, entity_model, user_context),
             filter=with_tenant_filter(entity_model, tenant_id, query.filter),
             sort=sort,
             limit=query.limit,
@@ -1188,7 +1197,7 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
         metadata_loader,
     )
     result["data"] = [
-        apply_field_read_policy(row, entity_model, user_context)
+        apply_field_read_policy(row, entity_model, user_context, metadata_loader)
         for row in result["data"]
     ]
 
@@ -1239,7 +1248,7 @@ async def aggregate_entity(
     tenant_id = user_context.tenant_id if user_context else None
     try:
         result = active_db.aggregate(
-            entity_model,
+            readable_entity(entity_model, user_context),  # only fields their role can read
             group_by=request.groupBy,
             measures=request.measures,
             filter=with_tenant_filter(entity_model, tenant_id, request.filter),

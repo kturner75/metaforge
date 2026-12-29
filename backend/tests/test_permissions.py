@@ -7,6 +7,7 @@ Covers:
 - MetadataLoader parsing of permissions YAML block
 """
 
+import copy
 import textwrap
 from pathlib import Path
 
@@ -19,6 +20,9 @@ from metaforge.auth.permissions import (
     apply_field_read_policy,
     apply_field_write_policy,
     get_field_access,
+    readable_entity,
+    readable_selection,
+    unreadable_fields,
     ROLE_HIERARCHY,
 )
 from metaforge.metadata.loader import (
@@ -30,6 +34,12 @@ from metaforge.metadata.loader import (
     ValidationRules,
     FieldUIConfig,
 )
+from metaforge.metadata.status import resolve_sort
+from metaforge.persistence.filters import with_tenant_filter
+from metaforge.persistence.sqlite import SQLiteAdapter
+from metaforge.views import ViewConfigLoader
+
+REPO_METADATA = Path(__file__).parent.parent.parent / "metadata"
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -392,3 +402,70 @@ def test_loader_parses_field_level_permissions(tmp_metadata_dir: Path):
     fp = entity.permissions.field_policies["salary"]
     assert fp.read == "manager"
     assert fp.write == "admin"
+
+
+# ── The entity as a role sees it (MF-057) ─────────────────────────────────────
+
+
+@pytest.fixture
+def shipped():
+    loader = MetadataLoader(REPO_METADATA)
+    loader.load_all()
+    return loader
+
+
+def test_helpers_leave_the_entity_as_it_was(shipped):
+    contact = shipped.get_entity("Contact")
+    before = copy.deepcopy(contact)
+    narrowed = readable_entity(contact, make_user("readonly"))
+    assert [f.name for f in contact.fields if f not in narrowed.fields] == ["notes"]
+    assert contact == before
+    assert readable_entity(contact, make_user("user")) is contact
+
+
+def test_a_field_with_its_own_policy_is_hidden_too(shipped):
+    company = shipped.get_entity("Company")
+    next(f for f in company.fields if f.name == "phone").permissions = FieldPermissions("manager")
+    assert unreadable_fields(company, make_user("user")) == {"phone"}
+    assert unreadable_fields(company, make_user("manager")) == set()
+    record = {"id": "1", "phone": "5"}
+    assert apply_field_read_policy(record, company, make_user("user")) == {"id": "1"}
+
+
+def test_an_empty_selection_still_means_every_field(shipped):
+    contact = shipped.get_entity("Contact")
+    assert readable_selection(None, contact, make_user("readonly")) is None
+    assert readable_selection([], contact, make_user("readonly")) == []
+
+
+@pytest.mark.parametrize("role", ["readonly", "user", "manager", "admin", None])
+def test_every_role_can_run_the_shipped_views(shipped, role):
+    """No shipped view filters, sorts or groups by a field some role can't read."""
+    views = ViewConfigLoader(REPO_METADATA / "views")
+    views.load_all()
+    adapter = SQLiteAdapter(":memory:")
+    adapter.connect()
+    checked = 0
+    for config in views.list_configs():
+        data = config.data_config
+        full = shipped.get_entity(config.entity_name)
+        adapter.initialize_entity(full)
+        entity = readable_entity(full, make_user(role) if role else None)
+        conditions = [data["filter"]] if data.get("filter") else []
+        if context := data.get("contextFilter"):
+            conditions.append({"field": context["field"], "operator": "eq", "value": "x"})
+        scoped = with_tenant_filter(full, "t1", {"conditions": conditions})
+        if data.get("measures"):
+            adapter.aggregate(
+                entity,
+                group_by=data.get("groupBy"),
+                measures=data["measures"],
+                filter=scoped,
+                date_trunc=data.get("dateTrunc"),
+            )
+        else:
+            sort = resolve_sort(entity, data.get("sort"))
+            adapter.query(entity, fields=data.get("fields"), filter=scoped, sort=sort)
+        checked += 1
+    adapter.close()
+    assert checked == len(views.list_configs()) >= 16

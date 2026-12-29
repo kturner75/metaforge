@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from metaforge.validation import UserContext
 
 if TYPE_CHECKING:
-    from metaforge.metadata.loader import EntityModel, FieldDefinition
+    from metaforge.metadata.loader import EntityModel, FieldDefinition, MetadataLoader
 
 
 # Role hierarchy - higher number = more permissions
@@ -187,10 +188,48 @@ def get_field_access(
     return {"read": can_read, "write": can_write}
 
 
+def unreadable_fields(entity_model: EntityModel, user_context: UserContext | None) -> set[str]:
+    """Names of the entity's fields the user's role cannot read."""
+    policies = {f.name: f.permissions for f in entity_model.fields if f.permissions}
+    if entity_model.permissions:  # entity-level policies win, as in get_field_access()
+        policies.update(entity_model.permissions.field_policies)
+    user_level = _user_role_level(user_context)
+    return {name for name, policy in policies.items() if user_level < _role_level(policy.read)}
+
+
+def readable_entity(entity_model: EntityModel, user_context: UserContext | None) -> EntityModel:
+    """The entity as the user's role sees it: without the fields it cannot read.
+
+    Check what a caller's query names against this, and a field they can't read
+    is refused exactly as a field that doesn't exist. Build the tenant filter
+    from the full entity, because ``tenantId`` can be one of the hidden fields.
+    """
+    hidden = unreadable_fields(entity_model, user_context)
+    if not hidden:
+        return entity_model
+    return replace(entity_model, fields=[f for f in entity_model.fields if f.name not in hidden])
+
+
+def readable_selection(
+    fields: list[str] | None, entity_model: EntityModel, user_context: UserContext | None
+) -> list[str] | None:
+    """The fields a query asked for, less the ones the user's role cannot read.
+
+    A selected field is left out of the result rather than refused (ADR-0010).
+    When none are left, only the primary key is selected: an empty selection
+    would mean every field.
+    """
+    if not fields:
+        return fields
+    hidden = unreadable_fields(entity_model, user_context)
+    return [name for name in fields if name not in hidden] or [entity_model.primary_key]
+
+
 def apply_field_read_policy(
     record: dict,
     entity_model: "EntityModel | None",
     user_context: UserContext | None,
+    metadata_loader: MetadataLoader | None = None,
 ) -> dict:
     """Strip fields the user cannot read from a record dict.
 
@@ -198,6 +237,9 @@ def apply_field_read_policy(
         record: The raw record dict from the database
         entity_model: The entity model for field policy lookup
         user_context: The authenticated user context
+        metadata_loader: Pass it for a record with hydrated relations. A display
+            value is a field of the related entity, so that entity's policy
+            decides whether the user can read it.
 
     Returns:
         A copy of the record with restricted fields removed
@@ -205,18 +247,17 @@ def apply_field_read_policy(
     if entity_model is None:
         return record
 
-    perms = entity_model.permissions
-    if perms is None or not perms.field_policies:
-        return record
-
-    user_level = _user_role_level(user_context)
     result = dict(record)
+    for field_name in unreadable_fields(entity_model, user_context):
+        result.pop(field_name, None)
+        # Also strip any hydrated display value
+        result.pop(f"{field_name}_display", None)
 
-    for field_name, policy in perms.field_policies.items():
-        if user_level < _role_level(policy.read):
-            result.pop(field_name, None)
-            # Also strip any hydrated display value
-            result.pop(f"{field_name}_display", None)
+    if metadata_loader is not None:
+        for field in entity_model.fields:
+            related = metadata_loader.get_entity(field.relation.entity) if field.relation else None
+            if related and field.relation.display_field in unreadable_fields(related, user_context):
+                result.pop(f"{field.name}_display", None)
 
     return result
 

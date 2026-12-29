@@ -6,6 +6,7 @@ from metaforge.auth.types import (
     TokenPair,
 )
 from metaforge.auth.password import PasswordService
+from metaforge.auth.password_reset import set_password_reset_sender
 from metaforge.auth.jwt_service import JWTService
 from metaforge.auth.middleware import AuthMiddleware, get_user_context
 from metaforge.auth.dependencies import (
@@ -26,6 +27,7 @@ __all__ = [
     "TokenClaims",
     "TokenPair",
     "PasswordService",
+    "set_password_reset_sender",
     "JWTService",
     "AuthMiddleware",
     "get_user_context",

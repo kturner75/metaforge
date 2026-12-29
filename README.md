@@ -77,6 +77,7 @@ Database URL, seed scripts, and test logins are in [docs/development.md](docs/de
   - `user@example.com / user123`
 - If login fails (e.g., demo data already existed), reset passwords:
   - `cd backend && ../.venv/bin/python -m metaforge.scripts.seed_auth --reset`
+- Password reset needs a sender from the host app: see [Password Reset](docs/development.md#password-reset).
 
 ## 3. Metadata Schema (YAML Example)
 Entities defined in `/metadata/entities/*.yaml`

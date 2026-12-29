@@ -95,6 +95,30 @@ curl -s -X POST http://localhost:8000/api/auth/login \
 
 ---
 
+## Password Reset
+
+MetaForge creates reset tokens but sends no email. The host app registers one sender before the server starts, in the module that provides `app`:
+
+```python
+# hostapp/main.py, run with: uvicorn hostapp.main:app
+from metaforge.api import app  # noqa: F401
+from metaforge.auth import set_password_reset_sender
+
+def send_reset_email(email: str, name: str, token: str) -> None:
+    ...  # email a link to your reset page, which posts the token
+
+set_password_reset_sender(send_reset_email)
+```
+
+- `POST /api/auth/reset-password/request` with `email` gives the same answer whether or not the email has an account. The sender gets the token only when it does.
+- `POST /api/auth/reset-password/confirm` with `reset_token` and `new_password` sets the new password.
+- The sender runs after the response. It can be a plain or an async function; an async one must not block. Failures are logged without the token or the error message, so log details in the sender if you need them, but never the token.
+- Registering again replaces the sender. With none registered, startup logs a warning and tokens go nowhere.
+
+For local development only, `METAFORGE_DEV_EXPOSE_RESET_TOKEN=1` (or `true`, `yes`) adds the token to the answer as `reset_token`. Anyone who can reach the server can then reset any password, so never set it on a shared or deployed server.
+
+---
+
 ## Seed Data Overview
 
 ### Companies (10)

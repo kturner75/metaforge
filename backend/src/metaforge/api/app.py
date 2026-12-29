@@ -49,6 +49,7 @@ from metaforge.auth import (
     require_role,
 )
 from metaforge.auth.endpoints import create_auth_router
+from metaforge.auth.password_reset import warn_if_reset_undeliverable
 from metaforge.auth.permissions import (
     hidden_content,
     readable_entity,
@@ -203,6 +204,7 @@ async def lifespan(app: FastAPI):
             get_metadata_loader=lambda: metadata_loader,
         )
         app.include_router(auth_router)
+        warn_if_reset_undeliverable()
 
     # Initialize sandbox service
     sandbox_service = SandboxService(

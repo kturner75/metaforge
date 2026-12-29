@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from metaforge.auth import set_password_reset_sender
 from metaforge.auth.password import PasswordService
 from metaforge.auth.permissions import (
     apply_field_read_policy,
@@ -426,8 +427,15 @@ def test_password_change_still_works(api):
 
 
 def test_password_reset_still_works(api):
-    asked = api.http("POST", "/api/auth/reset-password/request", {"email": api.email})
-    body = {"reset_token": asked.json()["reset_token"], "new_password": NEW_PASSWORD}
+    sent = []
+    set_password_reset_sender(lambda *message: sent.append(message))
+    try:
+        api.http("POST", "/api/auth/reset-password/request", {"email": api.email})
+    finally:
+        set_password_reset_sender(None)
+    [(email, _, token)] = sent
+    assert email == api.email
+    body = {"reset_token": token, "new_password": NEW_PASSWORD}
     response = api.http("POST", "/api/auth/reset-password/confirm", body)
     assert response.status_code == 200, response.text
     assert_only_password(api, NEW_PASSWORD)

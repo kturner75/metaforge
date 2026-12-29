@@ -106,10 +106,10 @@ def _read_single(field: FieldDefinition, value: Any) -> Any:
         value = str(value)
     if not isinstance(value, str):
         raise ValueError(f"needs text, not {value!r}; put it in quotes")
-    if field.type in ("picklist", "multi_picklist") and field.options:
-        options = [str(option.get("value")) for option in field.options]
-        if value not in options:
-            raise ValueError(f"has no option '{value}'. Options: {', '.join(options)}")
+    if field.type in ("picklist", "multi_picklist"):
+        options = [str(option.get("value")) for option in field.options or ()]
+        if value not in options:  # with no options at all, no value is known
+            raise ValueError(f"has no option '{value}'. Options: {', '.join(options) or 'none'}")
     return value
 
 

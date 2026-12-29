@@ -381,6 +381,35 @@ class TestModelChecks:
                 access=EVERYTHING,
             )
 
+    @pytest.mark.parametrize("options", [[], None, [{"value": "ppo", "label": "PPO"}]])
+    def test_an_option_gone_from_the_model_stops_the_run(self, options) -> None:
+        case = next(c.values[0] for c in load_cases() if "pharmacy review" in c.id)
+        dataset = load_dataset(case, MetadataLoader.from_documents(case["model"]["entities"]))
+        entities = copy.deepcopy(case["model"]["entities"])
+        plan_type = next(f for f in entities[1]["fields"] if f["name"] == "planType")
+        plan_type["options"] = options
+        with pytest.raises(DatasetDefinitionError, match="pharmacy-review'.*planType.*'hdhp'"):
+            run_dataset(
+                dataset,
+                case["records"],
+                model=MetadataLoader.from_documents(entities),
+                access=EVERYTHING,
+                parameters={"pbm": "A"},
+            )
+
+    @pytest.mark.parametrize("options", [[], None])
+    def test_a_multi_picklist_option_gone_from_the_model(self, model, options) -> None:
+        dataset = load(plans(filter=where("networks", "contains", "national")), model)
+        entities = copy.deepcopy(ENTITIES)
+        entities[1]["fields"][-1]["options"] = options
+        with pytest.raises(DatasetDefinitionError, match="'plans'.*networks.*'national'"):
+            run_dataset(
+                dataset,
+                {"BenefitPlan": [{"id": "P1", "networks": ["national"]}]},
+                model=MetadataLoader.from_documents(entities),
+                access=EVERYTHING,
+            )
+
     def test_every_field_takes_in_later_ones(self, model) -> None:
         dataset = load(plans(fields="*"), model)
         entities = copy.deepcopy(ENTITIES)

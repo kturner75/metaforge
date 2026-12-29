@@ -1,4 +1,4 @@
-# Definitions that are refused when they are loaded with their model.
+# Definitions and options the model doesn't know, refused rather than ignored.
 # See README.md for the format.
 
 model:
@@ -283,3 +283,90 @@ cases:
           filter: { conditions: [{ field: planType, operator: gt, value: epo }] }
           fields: [planName]
     expect: { error: definition, mentions: [clients, planType, gt] }
+
+  # Without options, no value of a picklist is known
+
+  - name: a picklist with an empty option list
+    model: &no-options
+      entities:
+        - entity: BenefitPlan
+          abbreviation: BPL
+          fields:
+            - { name: id, type: id, primaryKey: true }
+            - { name: planName, type: name }
+            - { name: planType, type: picklist, options: [] }
+            - { name: networks, type: multi_picklist, options: [] }
+            - { name: tier, type: picklist }
+    records: &optionless
+      BenefitPlan: [{ id: P1, planName: Gold PPO, planType: ppo }, { id: P2, planName: Draft }]
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: hdhp }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, hdhp] }
+
+  - name: a picklist without an option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: tier, operator: notIn, value: [gold] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, tier, gold] }
+
+  - name: a multi_picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: contains, value: national }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, networks, national] }
+
+  - name: a default for a picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { default: hdhp } }
+      filter: { conditions: [{ field: planType, operator: neq, value: { param: type } }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, type, planType, hdhp] }
+
+  - name: a parameter for a picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: {} }
+      filter: { conditions: [{ field: planType, operator: neq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: hdhp }
+    expect: { error: parameter, mentions: [plans, type, planType, hdhp] }
+
+  - name: a parameter for a multi_picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { network: {} }
+      filter: { conditions: [{ field: networks, operator: contains, value: { param: network } }] }
+      fields: [planName]
+    parameters: { network: national }
+    expect: { error: parameter, mentions: [plans, network, networks, national] }
+
+  - name: isNull needs no options
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P2] }

@@ -450,9 +450,6 @@ class SQLiteAdapter:
         if not self.conn:
             raise RuntimeError("Database not connected")
 
-        if not measures:
-            return {"data": [], "total": 0}
-
         table_name = self._table_name(entity.name)
 
         # Validate date_trunc fields and levels
@@ -469,6 +466,12 @@ class SQLiteAdapter:
         if group_by:
             for gf in group_by:
                 check_field(entity, gf, "groupBy")
+
+        where_clause, where_values = build_where(entity, filter, str, "?")
+
+        # Only once everything the caller did supply has been checked
+        if not measures:
+            return {"data": [], "total": 0}
 
         # Build SELECT and GROUP BY parts, applying date truncation where needed
         select_parts: list[str] = []
@@ -497,9 +500,6 @@ class SQLiteAdapter:
                 select_parts.append(f"{agg.upper()}({agg_field}) AS {alias}")
 
         select_clause = ", ".join(select_parts)
-
-        # WHERE clause
-        where_clause, where_values = build_where(entity, filter, str, "?")
 
         # GROUP BY clause
         group_clause = ""

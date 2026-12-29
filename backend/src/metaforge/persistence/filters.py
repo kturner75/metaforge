@@ -59,7 +59,18 @@ def check_query(entity: EntityModel, fields: list[str] | None, sort: list[dict] 
     for name in fields or []:
         check_field(entity, name, "fields")
     for spec in sort or []:
-        check_field(entity, spec.get("field"), "sort")
+        name = check_field(entity, spec.get("field"), "sort")
+        if "rank" in spec and not _is_rank(spec["rank"]):
+            raise InvalidQueryError(f"The sort rank for field '{name}' must be a list of values")
+
+
+def _is_rank(rank: Any) -> bool:
+    """Whether a sort's ``rank`` is an order of single values, for rank_case()."""
+    return (
+        isinstance(rank, (list, tuple))
+        and len(rank) > 0
+        and not any(isinstance(value, (list, tuple, dict)) for value in rank)
+    )
 
 
 def check_measure(entity: EntityModel, measure: dict, allowed: set[str]) -> tuple[str, str, str]:
@@ -86,6 +97,10 @@ def quote_identifier(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+class _TenantFilter(dict):
+    """The group with_tenant_filter() adds, so its depth isn't the caller's."""
+
+
 def with_tenant_filter(
     entity: EntityModel, tenant_id: str | None, filter: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -101,7 +116,7 @@ def with_tenant_filter(
     if filter:
         _group_conditions(filter)  # refuse a bare condition here, as without a tenant
         conditions.append(filter)
-    return {"operator": "and", "conditions": conditions}
+    return _TenantFilter(operator="and", conditions=conditions)
 
 
 def build_where(
@@ -117,7 +132,8 @@ def build_where(
     """
     if not filter:
         return "", []
-    sql, values = _build_group(entity, filter, column, placeholder, depth=1)
+    depth = 0 if isinstance(filter, _TenantFilter) else 1
+    sql, values = _build_group(entity, filter, column, placeholder, depth)
     return (f" WHERE {sql}" if sql else ""), values
 
 
@@ -191,8 +207,13 @@ def _build_condition(
         return f"{field} IS NOT NULL", []
 
     # The rest take a list.
-    if not isinstance(value, (list, tuple)) or (operator == "between" and len(value) != 2):
-        expected = "a list of two values" if operator == "between" else "a list of values"
+    if operator == "between":
+        valid = isinstance(value, (list, tuple)) and len(value) == 2
+        expected = "a list of two values"
+    else:
+        valid = isinstance(value, (list, tuple, set, frozenset))
+        expected = "a list of values"
+    if not valid:
         raise InvalidQueryError(f"Filter operator '{operator}' for field '{name}' needs {expected}")
     if operator == "between":
         return f"{field} BETWEEN {placeholder} AND {placeholder}", list(value)

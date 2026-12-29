@@ -543,9 +543,6 @@ class PostgreSQLAdapter:
         if not self.conn:
             raise RuntimeError("Database not connected")
 
-        if not measures:
-            return {"data": [], "total": 0}
-
         table_name = self._table_name(entity.name)
 
         # Validate date_trunc fields and levels
@@ -562,6 +559,12 @@ class PostgreSQLAdapter:
         if group_by:
             for gf in group_by:
                 check_field(entity, gf, "groupBy")
+
+        where_clause, where_values = build_where(entity, filter, _col, "%s")
+
+        # Only once everything the caller did supply has been checked
+        if not measures:
+            return {"data": [], "total": 0}
 
         # Build SELECT and GROUP BY parts, quoting column references
         select_parts: list[str] = []
@@ -610,9 +613,6 @@ class PostgreSQLAdapter:
                 )
 
         select_clause = ", ".join(select_parts)
-
-        # WHERE clause
-        where_clause, where_values = build_where(entity, filter, _col, "%s")
 
         # GROUP BY clause
         group_clause = f" GROUP BY {', '.join(group_parts)}" if group_parts else ""

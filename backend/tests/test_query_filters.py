@@ -13,6 +13,7 @@ skipped otherwise. They add rows under fresh tenant ids and remove only those.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import uuid
@@ -22,10 +23,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastmcp import Client
 
 from metaforge.metadata.loader import EntityModel, FieldDefinition, MetadataLoader
 from metaforge.metadata.status import resolve_sort
 from metaforge.persistence.config import DatabaseConfig, create_adapter
+from metaforge.persistence.filters import MAX_FILTER_DEPTH, build_where
 
 BACKEND_DIR = Path(__file__).parent.parent
 VIEWS_DIR = BACKEND_DIR.parent / "metadata" / "views"
@@ -42,6 +45,14 @@ def cond(field: str, operator: str, value: Any = None) -> dict:
 
 def group(operator: str, *conditions: dict) -> dict:
     return {"operator": operator, "conditions": list(conditions)}
+
+
+def nested(depth: int, condition: dict) -> dict:
+    """``condition`` inside ``depth`` groups, one inside the other."""
+    filter = condition
+    for _ in range(depth):
+        filter = group("and", filter)
+    return filter
 
 
 def _set_database(kind: str, tmp_path: Path, monkeypatch) -> None:
@@ -89,17 +100,28 @@ class ApiCaller:
 
 
 class McpCaller:
-    def __init__(self, module):
-        self.module = module
+    """Calls the tools through FastMCP, as a connected client does."""
 
-    def _reply(self, result: dict) -> Reply:
+    def __init__(self, mcp):
+        self.mcp = mcp
+
+    def _call(self, tool: str, request: dict) -> Reply:
+        async def call():
+            async with Client(self.mcp) as client:
+                return await client.call_tool(tool, {"entity": "Contact", **request})
+
+        loop = asyncio.new_event_loop()
+        try:
+            result = loop.run_until_complete(call()).structured_content
+        finally:
+            loop.close()
         return Reply(result.get("data"), result.get("error"))
 
     def query(self, **request) -> Reply:
-        return self._reply(self.module.query_records.fn("Contact", **request))
+        return self._call("query_records", request)
 
     def aggregate(self, **request) -> Reply:
-        return self._reply(self.module.aggregate_records.fn("Contact", **request))
+        return self._call("aggregate_records", request)
 
 
 def _seed(db, loader, tenant: str, other: str) -> None:
@@ -188,7 +210,7 @@ def _mcp_caller(tenant: str, monkeypatch):
     server_module._services = None
     services = server_module._get_services()
     try:
-        yield McpCaller(server_module), services.db, services.metadata_loader
+        yield McpCaller(server_module.mcp), services.db, services.metadata_loader
     finally:
         services.db.close()
         services.draft_db.close()
@@ -243,9 +265,9 @@ class TestCase1UnknownFields:
         )
 
     def test_nested_field_is_checked_too(self, caller):
-        nested = group("or", cond("status", "eq", "lead"), group("and", cond("nickname", "eq", 1)))
-        refused(caller.query(filter=nested), "'nickname'")
-        refused(caller.aggregate(measures=COUNT, filter=nested), "'nickname'")
+        bad = group("or", cond("status", "eq", "lead"), group("and", cond("nickname", "eq", 1)))
+        refused(caller.query(filter=bad), "'nickname'")
+        refused(caller.aggregate(measures=COUNT, filter=bad), "'nickname'")
 
     def test_condition_without_a_field(self, caller):
         bad = {"conditions": [{"operator": "eq", "value": "x"}]}
@@ -255,12 +277,31 @@ class TestCase1UnknownFields:
     def test_sort_without_a_field(self, caller):
         refused(caller.query(sort=[{"direction": "asc"}]), "field")
 
-    def test_sort_rank_comes_only_from_the_model(self, caller):
-        """The needs-action order is computed; a request can't supply its own."""
+    @pytest.mark.parametrize(
+        "direction, expected",
+        [("asc", ["Cole", "Ames", "Bell"]), ("desc", ["Bell", "Ames", "Cole"])],
+    )
+    def test_sort_by_the_callers_own_rank(self, caller, direction, expected):
+        """Values in the order given; the ones left out come last."""
         reply = caller.query(
-            fields=["lastName"], sort=[{"field": "lastName", "rank": ["Cole", "Bell", "Ames"]}]
+            fields=["lastName"],
+            sort=[{"field": "lastName", "rank": ["Cole", "Ames"], "direction": direction}],
         )
-        assert [r["lastName"] for r in reply.data] == ["Ames", "Bell", "Cole"]
+        assert [r["lastName"] for r in reply.data] == expected
+
+    def test_action_order_comes_from_the_metadata(self, caller):
+        reply = caller.query(
+            fields=["status"],
+            sort=[{"field": "status", "by": "actionOrder", "rank": ["inactive", "active"]}],
+        )
+        assert [r["status"] for r in reply.data] == ["lead", "active", "inactive"]
+
+    @pytest.mark.parametrize("rank", ["Cole", 3, None, [], [["Cole"]], {"Cole": 1}])
+    def test_sort_rank_of_the_wrong_shape(self, caller, rank):
+        refused(caller.query(sort=[{"field": "lastName", "rank": rank}]), "rank", "'lastName'")
+
+    def test_ranked_sort_checks_the_field(self, caller):
+        refused(caller.query(sort=[{"field": "nickname", "rank": ["a"]}]), "'nickname'")
 
     def test_system_fields_are_fields(self, caller):
         reply = caller.query(
@@ -271,8 +312,11 @@ class TestCase1UnknownFields:
         assert last_names(reply) == ["Ames", "Bell", "Cole"]
 
     @pytest.mark.parametrize("label", ["Total contacts", "50% off", 'the "count"', "group"])
-    def test_measure_label_is_only_ever_a_name(self, caller, label):
-        """A label isn't a field, so any text works and it comes back as given."""
+    def test_measure_label_can_hold_spaces_and_punctuation(self, caller, label):
+        """These short labels come back as given.
+
+        That isn't true of every label: PostgreSQL cuts a name to 63 bytes.
+        """
         reply = caller.aggregate(measures=[{"field": "id", "aggregate": "count", "label": label}])
         assert reply.data == [{label: 3}]
 
@@ -285,6 +329,53 @@ class TestCase1UnknownFields:
             measures=COUNT, group_by=["createdAt"], date_trunc={"createdAt": "month"}
         )
         assert reply.data == [{"createdAt": "2026-03", "count": 3}]
+
+
+@pytest.mark.parametrize("no_measures", [{}, {"measures": []}], ids=["omitted", "empty"])
+class TestAggregateWithoutMeasures:
+    """Asking for no measures gives no rows, but the rest is still checked."""
+
+    @pytest.mark.parametrize(
+        "bad, mention",
+        [
+            ({"filter": group("and", cond("nickname", "eq", "x"))}, "'nickname'"),
+            ({"filter": group("and", cond("status", "equals", "lead"))}, "'equals'"),
+            ({"filter": group("xor", cond("status", "eq", "lead"))}, "'xor'"),
+            ({"filter": group("or", group("and", cond("nickname", "eq", "x")))}, "'nickname'"),
+            ({"filter": cond("status", "eq", "lead")}, "conditions"),
+            ({"group_by": ["status", "nickname"]}, "'nickname'"),
+            ({"date_trunc": {"nickname": "month"}}, "'nickname'"),
+            ({"group_by": ["createdAt"], "date_trunc": {"createdAt": "decade"}}, "'decade'"),
+        ],
+        ids=[
+            "filter-field",
+            "filter-operator",
+            "group-operator",
+            "nested-field",
+            "filter-shape",
+            "group-by",
+            "date-trunc-field",
+            "date-trunc-level",
+        ],
+    )
+    def test_refused(self, caller, no_measures, bad, mention):
+        refused(caller.aggregate(**no_measures, **bad), mention)
+
+    @pytest.mark.parametrize(
+        "good",
+        [
+            {},
+            {
+                "filter": group("or", cond("status", "eq", "lead"), cond("id", "isNotNull")),
+                "group_by": ["createdAt"],
+                "date_trunc": {"createdAt": "month"},
+            },
+        ],
+        ids=["bare", "everything-valid"],
+    )
+    def test_a_valid_request_is_still_an_empty_result(self, caller, no_measures, good):
+        reply = caller.aggregate(**no_measures, **good)
+        assert (reply.data, reply.error) == ([], None)
 
 
 # ---------------------------------------------------------------------------
@@ -402,7 +493,7 @@ class TestCase3OrKeepsItsMeaning:
 
 class TestCase4NestedGroups:
     @pytest.mark.parametrize(
-        "nested, expected",
+        "filter, expected",
         [
             (
                 group(
@@ -442,15 +533,19 @@ class TestCase4NestedGroups:
         ],
         ids=["or-in-and", "ands-in-or", "three-levels", "empty-group", "default-operator"],
     )
-    def test_query_and_aggregate(self, caller, nested, expected):
-        assert last_names(caller.query(filter=nested)) == expected
-        assert caller.aggregate(measures=COUNT, filter=nested).data == [{"count": len(expected)}]
+    def test_query_and_aggregate(self, caller, filter, expected):
+        assert last_names(caller.query(filter=filter)) == expected
+        assert caller.aggregate(measures=COUNT, filter=filter).data == [{"count": len(expected)}]
 
-    def test_nesting_has_a_limit(self, caller):
-        deep = cond("status", "eq", "lead")
-        for _ in range(200):
-            deep = group("and", deep)
-        refused(caller.query(filter=deep), "nested")
+    def test_nesting_limit_counts_only_the_callers_groups(self, caller):
+        """The tenant condition around the filter takes none of the allowance."""
+        lead = cond("status", "eq", "lead")
+        deepest = nested(MAX_FILTER_DEPTH, lead)
+        assert last_names(caller.query(filter=deepest)) == ["Bell"]
+        assert caller.aggregate(measures=COUNT, filter=deepest).data == [{"count": 1}]
+        too_deep = nested(MAX_FILTER_DEPTH + 1, lead)
+        refused(caller.query(filter=too_deep), "nested", str(MAX_FILTER_DEPTH))
+        refused(caller.aggregate(measures=COUNT, filter=too_deep), "nested", str(MAX_FILTER_DEPTH))
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +576,17 @@ class TestAdapter:
             ],
             scope="global",
         )
+
+    def test_nesting_limit_is_the_same_without_a_tenant(self, adapter, entity):
+        named = cond("name", "eq", "x")
+        deepest = nested(MAX_FILTER_DEPTH, named)
+        assert adapter.aggregate(entity, filter=deepest) == {"data": [], "total": 0}
+        with pytest.raises(ValueError, match="nested"):
+            adapter.query(entity, filter=nested(MAX_FILTER_DEPTH + 1, named))
+
+    def test_in_takes_a_set_from_python_callers(self, entity):
+        chosen = group("and", cond("name", "in", {"x"}))
+        assert build_where(entity, chosen, str, "?") == (" WHERE name IN (?)", ["x"])
 
     def test_refuses_before_running_any_sql(self, adapter, entity):
         # The table doesn't exist, so reaching the database would fail differently.

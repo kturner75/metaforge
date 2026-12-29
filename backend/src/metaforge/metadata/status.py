@@ -164,8 +164,7 @@ def resolve_sort(entity: EntityModel, sort: list[dict] | None) -> list[dict] | N
     """Expand ``{"field": f, "by": "actionOrder"}`` for the adapters.
 
     The spec gains ``rank``: the field's values in needs-action order, which an
-    adapter turns into a CASE expression. Values not in the list sort last. A
-    ``rank`` the caller sent is dropped: the order comes from the metadata.
+    adapter turns into a CASE expression. Values not in the list sort last.
     Raises ValueError for an unknown ``by`` or a field without options.
     """
     if not sort:
@@ -174,7 +173,7 @@ def resolve_sort(entity: EntityModel, sort: list[dict] | None) -> list[dict] | N
     for spec in sort:
         by = spec.get("by")
         if by is None:
-            resolved.append({k: v for k, v in spec.items() if k != "rank"})
+            resolved.append(spec)
             continue
         if by != SORT_BY_ACTION_ORDER:
             raise ValueError(f"sort by '{by}' is not supported; use '{SORT_BY_ACTION_ORDER}'")

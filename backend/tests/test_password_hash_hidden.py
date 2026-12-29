@@ -299,7 +299,9 @@ def test_another_entity_on_the_same_table_hides_the_hash(
     for entity in same_table:
         for name in (*spellings, None):
             extra = [replace(hash_field, name=name)] if name else []
-            twin = replace(user, name=entity, fields=[*others, *extra])
+            # Its own prefix, as each name counts its ids from one
+            prefix = uuid.uuid4().hex[:8]
+            twin = replace(user, name=entity, abbreviation=prefix, fields=[*others, *extra])
             monkeypatch.setitem(caller.loader.entities, entity, twin)
 
             record = caller.get(caller.id, entity)
@@ -321,12 +323,11 @@ def test_another_entity_on_the_same_table_hides_the_hash(
             assert_no_hash(edited)
             assert caller.stored(caller.id)[FIELD] == HASH
 
-            id = uuid.uuid4().hex
-            row = {"id": id, "email": f"{id}-{caller.email}", "name": "Cy", "active": 1}
+            row = {"email": f"{prefix}-{caller.email}", "name": "Cy", "active": 1}
             created = caller.create({**row, **forged}, entity=entity)
             assert created["data"]["name"] == "Cy"
             assert_no_hash(created)
-            assert caller.stored(id)[FIELD] is None
+            assert caller.stored(created["data"]["id"])[FIELD] is None
 
 
 def test_only_the_user_table_is_covered():
@@ -357,12 +358,13 @@ def test_no_role_sets_the_hash_on_an_edit(caller):
 def test_no_role_sets_the_hash_on_a_new_user(caller):
     for role in ROLES:
         caller.session.role = role
-        id = uuid.uuid4().hex
-        row = {"id": id, "email": f"{role}-{caller.email}", "name": "Cy", "active": 1}
+        row = {"email": f"{role}-{caller.email}", "name": "Cy", "active": 1}
         reply = caller.create({**row, FIELD: FORGED})
         assert_no_hash(reply)
-        assert (caller.stored(id) or {}).get(FIELD) is None
-    assert reply["data"]["name"] == caller.stored(id)["name"] == "Cy"
+        mine = group("and", cond("email", "eq", row["email"]))
+        saved = caller.db.query(caller.loader.get_entity("User"), filter=mine)["data"]
+        assert all(user[FIELD] is None for user in saved)
+    assert reply["data"]["name"] == saved[0]["name"] == "Cy"
 
 
 class TestWarnings:
@@ -396,14 +398,13 @@ class TestWarnings:
             assert caller.stored(caller.id)[FIELD] == HASH
 
     def test_accepting_one_on_a_new_user_sets_no_hash(self, caller):
-        id = uuid.uuid4().hex
-        row = {"id": id, "email": f"new-{caller.email}", "name": "Cy", "active": 1}
+        row = {"email": f"new-{caller.email}", "name": "Cy", "active": 1}
         asked = caller.create({**row, FIELD: FORGED})
         assert_no_hash(asked)
         saved = caller.create({**asked["data"], FIELD: FORGED}, asked["acknowledgmentToken"])
         assert saved["data"]["name"] == "Cy"
         assert_no_hash(saved)
-        assert caller.stored(id)[FIELD] is None
+        assert caller.stored(saved["data"]["id"])[FIELD] is None
 
 
 # ---------------------------------------------------------------------------

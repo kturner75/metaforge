@@ -56,6 +56,7 @@ def account_errors(
     A membership can only link the caller's tenant to someone who is already in it.
     Any other id is "not found", whether or not it exists. Checking first keeps the
     usual validation from telling the two apart, say with a duplicate membership.
+    A new user always gets the next id.
 
     Args:
         record: The record to save (on update, merged with the stored one)
@@ -70,14 +71,9 @@ def account_errors(
             or not find_record(adapter, metadata_loader.get_entity(other), value, user_context)
         ]
     if account == "User" and operation == Operation.CREATE:
-        # A new account must not take over memberships an earlier one left behind
-        for id in _values(record, "id"):
-            if (
-                not isinstance(id, str)
-                or adapter.get(entity, id)
-                or _memberships(adapter, metadata_loader, id)
-            ):
-                return [ValidationError("This id can't be used", "ID_NOT_AVAILABLE", "id")]
+        # Refused without looking it up, so the reply doesn't tell which ids are taken
+        if _values(record, "id"):
+            return [ValidationError("A new user's id can't be chosen", "ID_NOT_ALLOWED", "id")]
     return []
 
 

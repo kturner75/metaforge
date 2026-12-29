@@ -499,13 +499,38 @@ def test_a_hook_that_stops_a_new_user_stops_the_membership(api, monkeypatch):
     assert everything(api) == before
 
 
-def test_a_new_user_cannot_take_over_an_account_or_its_memberships(caller):
-    left_behind = uuid.uuid4().hex
+def test_a_new_users_id_does_not_tell_which_ids_are_taken(caller):
+    """An id nobody has gets the reply anyone else's gets, word for word."""
+    left_behind = uuid.uuid4().hex  # no account, but still a membership in B
     _join(caller, left_behind, caller.b, "admin")
     before = everything(caller)
-    for id in (left_behind, caller.bob, caller.nell, 5):
-        assert codes(caller.create(_new_user(caller, id=id))) == [("ID_NOT_AVAILABLE", "id")]
+    # Alone, and with something else for the usual validation to find
+    for more in ({}, {"name": None}, {"email": f"ann-{caller.mark}@example.com"}):
+        unused = caller.create(_new_user(caller, **{**more, "id": "USR-99999"}))
+        assert codes(unused) == [("ID_NOT_ALLOWED", "id")]
+        for id in (caller.bob, caller.nell, caller.ann, left_behind, "", 5):
+            assert caller.create(_new_user(caller, **{**more, "id": id})) == unused
     assert everything(caller) == before
+
+
+def test_a_new_users_id_gets_the_same_status_either_way(api):
+    def status(id: str) -> tuple:
+        tokens = api.session.module.jwt_service.generate_token_pair(api.boss, api.a, "admin")
+        headers = {"Authorization": f"Bearer {tokens.access_token}"}
+        response = api.http("POST", "/api/entities/User", {"data": _new_user(api, id=id)}, headers)
+        return response.status_code, response.content
+
+    before = everything(api)
+    unused = status("USR-99999")
+    assert unused[0] == 422
+    assert status(api.bob) == status(api.nell) == unused
+    assert everything(api) == before
+
+
+def test_a_new_user_without_an_id_gets_the_next_one(caller):
+    made = caller.create(_new_user(caller, id=None))["data"]
+    assert made["id"].startswith("USR-")
+    assert len(rows(caller, "TenantMembership", userId=made["id"])) == 1
 
 
 def test_nobody_creates_a_tenant_but_an_admin_updates_their_own(caller):

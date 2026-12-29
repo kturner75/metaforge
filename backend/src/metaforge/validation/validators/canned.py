@@ -164,7 +164,7 @@ class UniqueValidator(BaseValidator):
         # Exclude current record on update
         if ctx.operation == Operation.UPDATE:
             # Get primary key field (assuming 'id' for now)
-            record_id = ctx.record.get("id")
+            record_id = (ctx.original_record or {}).get("id", ctx.record.get("id"))
             if record_id:
                 filter_conditions.append({"field": "id", "op": "neq", "value": record_id})
 

@@ -532,6 +532,19 @@ class TestValidateRecord:
         )
         assert "CODE_LOCKED" in _codes(out.errors)
 
+    @pytest.mark.parametrize("sent", ["ORD-2", "ORD-9", None, "", 5])
+    def test_update_leaves_out_only_the_original_record(self, order, sent) -> None:
+        rows = [{"id": "ORD-1", "code": "A1"}, {"id": "ORD-2", "code": "B2"}]
+        store, original = _Store({"Order": rows}), rows[0]
+        record = {**original, "id": sent}
+
+        out = validate_record(order, record, "update", store, original=original)
+        assert out.valid, out.errors
+
+        taken = {**record, "code": "B2"}
+        out = validate_record(order, taken, "update", store, original=original)
+        assert "DUPLICATE_CODE" in _codes(out.errors)
+
     def test_async_callback_is_rejected(self, order) -> None:
         async def query(entity, filter, tenant_id):
             return []

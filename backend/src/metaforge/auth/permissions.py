@@ -212,6 +212,15 @@ def without_secret_fields(data: dict, entity_model: EntityModel) -> dict:
     return {name: value for name, value in data.items() if name not in secrets}
 
 
+def without_primary_key(data: dict, entity_model: EntityModel) -> dict:
+    """What a caller sent for an update, less the primary key.
+
+    The record being updated is the one the caller named, never one in the data.
+    Merged over the stored record, this keeps the stored key.
+    """
+    return {name: value for name, value in data.items() if name != entity_model.primary_key}
+
+
 def get_field_access(
     field_def: "FieldDefinition",
     user_context: UserContext | None,

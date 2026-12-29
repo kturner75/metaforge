@@ -63,6 +63,7 @@ from metaforge.auth.permissions import (
     readable_rows,
     readable_selection,
     unreadable_fields,
+    without_primary_key,
 )
 from metaforge.views import SavedConfigStore, ViewConfigLoader
 from metaforge.views.endpoints import create_views_router
@@ -881,6 +882,7 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
 
     # Strip fields the user cannot write before processing
     request.data = apply_field_write_policy(request.data, entity_model, user_context)
+    request.data = without_primary_key(request.data, entity_model)
 
     # Get original record
     original = find_record(active_db, entity_model, id, user_context)

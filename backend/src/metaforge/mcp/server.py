@@ -11,8 +11,8 @@ from typing import Any
 from fastmcp import FastMCP
 
 from metaforge.auth.permissions import (
-    acknowledged_content,
     apply_field_read_policy,
+    hidden_content,
     readable_entity,
     readable_rows,
     readable_selection,
@@ -399,11 +399,11 @@ async def create_record(
 
     if result.validation.warnings:
         shown = apply_field_read_policy(result.record, entity_model, user_context)
-        content = acknowledged_content(shown, data, None, entity_model, user_context)
+        unseen = hidden_content(result.record, data, data, entity_model, user_context)
         if acknowledge_token:
             try:
                 svc.acknowledgment_service.verify_token(
-                    acknowledge_token, entity, content, result.validation.warnings
+                    acknowledge_token, entity, shown, result.validation.warnings, unseen
                 )
             except Exception:
                 return {
@@ -416,7 +416,7 @@ async def create_record(
                 }
         else:
             token = svc.acknowledgment_service.generate_token(
-                entity, content, result.validation.warnings
+                entity, shown, result.validation.warnings, unseen
             )
             return {
                 "valid": True,
@@ -500,11 +500,11 @@ async def update_record(
 
     if result.validation.warnings:
         shown = apply_field_read_policy(result.record, entity_model, user_context)
-        content = acknowledged_content(shown, data, original, entity_model, user_context)
+        unseen = hidden_content(result.record, merged_data, data, entity_model, user_context)
         if acknowledge_token:
             try:
                 svc.acknowledgment_service.verify_token(
-                    acknowledge_token, entity, content, result.validation.warnings
+                    acknowledge_token, entity, shown, result.validation.warnings, unseen
                 )
             except Exception:
                 return {
@@ -517,7 +517,7 @@ async def update_record(
                 }
         else:
             token = svc.acknowledgment_service.generate_token(
-                entity, content, result.validation.warnings
+                entity, shown, result.validation.warnings, unseen
             )
             return {
                 "valid": True,

@@ -22,7 +22,12 @@ from typing import Any
 import pytest
 from fastmcp import Client
 
-from metaforge.metadata.loader import EntityPermissions, FieldPermissions, ValidatorConfig
+from metaforge.metadata.loader import (
+    DefaultConfig,
+    EntityPermissions,
+    FieldPermissions,
+    ValidatorConfig,
+)
 
 from .test_query_filters import COUNT, _set_database, cond, group
 
@@ -52,6 +57,7 @@ class ApiSession:
     """Calls the API. ``role`` is set per test; every reply is its JSON body."""
 
     role: str | None = "user"
+    user_id = "user-1"
 
     def __init__(self, client, module, tenant):
         self.client, self.module, self.tenant = client, module, tenant
@@ -59,7 +65,7 @@ class ApiSession:
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
         tokens = self.module.jwt_service.generate_token_pair(
-            user_id="user-1", tenant_id=self.tenant, role=self.role
+            user_id=self.user_id, tenant_id=self.tenant, role=self.role
         )
         headers = {"Authorization": f"Bearer {tokens.access_token}"}
         response = self.client.request(method, path, json=body, headers=headers)
@@ -95,6 +101,7 @@ class McpSession:
     """Calls the tools through FastMCP, as a connected client does."""
 
     role: str | None = "user"
+    user_id = "user-1"
 
     def __init__(self, mcp, services, tenant, monkeypatch):
         self.mcp, self.tenant, self.monkeypatch = mcp, tenant, monkeypatch
@@ -104,7 +111,7 @@ class McpSession:
         if self.role is None:
             self.monkeypatch.delenv("METAFORGE_MCP_USER_ID", raising=False)
         else:
-            self.monkeypatch.setenv("METAFORGE_MCP_USER_ID", "user-1")
+            self.monkeypatch.setenv("METAFORGE_MCP_USER_ID", self.user_id)
             self.monkeypatch.setenv("METAFORGE_MCP_ROLE", self.role)
 
         async def call():
@@ -526,6 +533,95 @@ class TestAcknowledgment:
         monkeypatch.setenv("METAFORGE_MCP_TENANT_ID", other)
         assert_refused(session.create(warned["data"], warned["acknowledgmentToken"]))
 
+    def test_the_token_is_not_tied_to_a_user(self, session, monkeypatch):
+        warned = session.update(session.bell, {"lastName": "Bello"})
+        monkeypatch.setattr(session, "user_id", "user-2")
+        reply = session.update(session.bell, warned["data"], warned["acknowledgmentToken"])
+        assert reply["data"]["lastName"] == "Bello"
+
+
+def computed(field: str, expression: str, **rule) -> DefaultConfig:
+    return DefaultConfig(field=field, expression=expression, **rule)
+
+
+class TestAcknowledgingAHiddenDefault:
+    """A hidden value the server fills in has to come out the same both times."""
+
+    # Both spellings show as CY, but the hidden note keeps the caller's own.
+    SPELLING = [
+        computed("notes", "firstName", policy="overwrite"),
+        computed("firstName", "upper(firstName)", policy="overwrite"),
+    ]
+
+    @pytest.fixture
+    def contact(self, session):
+        return session.loader.get_entity("Contact")
+
+    @pytest.mark.parametrize("operation", ["create", "update"])
+    def test_computed_from_what_the_caller_sent(self, session, monkeypatch, contact, operation):
+        monkeypatch.setattr(contact, "defaults", self.SPELLING)
+        shown, acknowledge = start(session, operation, {"firstName": "Cy"})
+        assert shown["firstName"] == "CY"
+        assert_refused(acknowledge({**shown, "firstName": "cY"}))
+        assert_refused(acknowledge(shown))  # "CY" would be saved as the note too
+        saved = acknowledge({**shown, "firstName": "Cy"})["data"]
+        assert saved["firstName"] == "CY"
+        assert stored(session, saved["id"])["notes"] == "Cy"
+
+    def test_a_default_that_changed(self, session, monkeypatch, contact):
+        shown, acknowledge = start(session, "create", {"firstName": "Cy"})
+        status = next(f for f in contact.fields if f.name == "status")
+        with monkeypatch.context() as changed:
+            changed.setattr(status, "default", "inactive")
+            assert_refused(acknowledge(shown))
+        saved = acknowledge(shown)["data"]
+        assert stored(session, saved["id"])["status"] == "lead"
+
+    @pytest.mark.parametrize("policy", ["default", "overwrite"])
+    def test_filled_in_from_the_clock(self, session, monkeypatch, contact, policy):
+        """It differs each time, so its rule has to be the same instead."""
+        stamp = [computed("notes", 'concat("seen ", now())', policy=policy)]
+        monkeypatch.setattr(contact, "defaults", stamp)
+        shown, acknowledge = start(session, "create", {"firstName": "Cy"})
+        with monkeypatch.context() as changed:
+            other = [computed("notes", 'concat("read ", now())', policy=policy)]
+            changed.setattr(contact, "defaults", other)
+            assert_refused(acknowledge(shown))
+        saved = acknowledge(shown)["data"]
+        assert stored(session, saved["id"])["notes"].startswith("seen ")
+
+    @pytest.mark.parametrize(
+        "mixed",
+        [
+            computed("notes", "concat(firstName, now())", policy="overwrite"),
+            computed("notes", "concat(record.firstName, now())", policy="overwrite"),
+            computed("notes", "concat(record, now())", policy="overwrite"),
+            computed("notes", "concat(now())", when='firstName == "cY"', policy="overwrite"),
+        ],
+        ids=["field", "record-field", "record", "condition"],
+    )
+    def test_a_clock_does_not_excuse_other_changes(self, session, monkeypatch, contact, mixed):
+        monkeypatch.setattr(contact, "defaults", [mixed, self.SPELLING[1]])
+        shown, acknowledge = start(session, "create", {"firstName": "Cy"})
+        assert_refused(acknowledge({**shown, "firstName": "cY"}))
+
+
+def start(session, operation: str, data: dict):
+    """Save up to the warning: the record shown, and a way to acknowledge it."""
+    if operation == "create":
+        data = {"firstName": "Cy", "lastName": "Cole", **data}
+        save = session.create
+    else:
+        data = {"lastName": "Bello", **data}
+
+        def save(data, token=None):
+            return session.update(session.bell, data, token)
+
+    warned = save(data)
+    assert warned["requiresAcknowledgment"] is True
+    assert_nothing_hidden(warned["data"])
+    return warned["data"], lambda data: save(data, warned["acknowledgmentToken"])
+
 
 @pytest.mark.parametrize("operation", ["create", "update"])
 class TestAcknowledgingAHiddenInput:
@@ -535,24 +631,8 @@ class TestAcknowledgingAHiddenInput:
     it has to be the same both times.
     """
 
-    def start(self, session, operation, **hidden):
-        if operation == "create":
-            data = {"firstName": "Cy", "lastName": "Cole", **hidden}
-            save = session.create
-        else:
-            data = {"lastName": "Bello", **hidden}
-
-            def save(data, token=None):
-                return session.update(session.bell, data, token)
-
-        warned = save(data)
-        assert warned["requiresAcknowledgment"] is True
-        assert_nothing_hidden(warned["data"])
-        assert "first-note" not in json.dumps(warned)
-        return warned["data"], lambda data: save(data, warned["acknowledgmentToken"])
-
     def test_the_same_value_saves(self, session, operation):
-        shown, acknowledge = self.start(session, operation, notes="first-note")
+        shown, acknowledge = start(session, operation, {"notes": "first-note"})
         saved = acknowledge({**shown, "notes": "first-note"})["data"]
         assert_nothing_hidden(saved)
         before = None if operation == "create" else SECRET
@@ -562,7 +642,7 @@ class TestAcknowledgingAHiddenInput:
     # A new value, one left out, and the value already stored
     @pytest.mark.parametrize("second", [{"notes": "second-note"}, {}, {"notes": SECRET}])
     def test_a_changed_value_needs_a_new_review(self, session, operation, second):
-        shown, acknowledge = self.start(session, operation, notes="first-note")
+        shown, acknowledge = start(session, operation, {"notes": "first-note"})
         reply = acknowledge({**shown, **second})
         if isinstance(session, McpSession):
             assert_refused(reply)
@@ -572,7 +652,7 @@ class TestAcknowledgingAHiddenInput:
     @pytest.mark.parametrize("added", ["second-note", SECRET])
     def test_a_value_sent_only_the_second_time(self, session, operation, added):
         """Refused even when it equals the stored one, or the reply would confirm it."""
-        shown, acknowledge = self.start(session, operation)
+        shown, acknowledge = start(session, operation, {})
         reply = acknowledge({**shown, "notes": added})
         if isinstance(session, McpSession):
             assert_refused(reply)
@@ -626,6 +706,32 @@ class TestMessages:
         self.use(session, monkeypatch, "error", ["delete"])
         reply = session.delete(session.bell)
         assert [e["message"] for e in reply["errors"]] == ["Notes=[|||] ann@example.com"]
+
+    def test_a_stored_option_that_was_retired(self, session, monkeypatch):
+        """The save still fails, but the message doesn't quote the stored value."""
+        contact = session.loader.get_entity("Contact")
+        status = next(f for f in contact.fields if f.name == "status")
+        kept = [o for o in status.options if o["value"] != "lead"]
+        monkeypatch.setattr(status, "options", kept)
+
+        reply = session.update(session.bell, {"firstName": "Bo"})
+        assert [(e["code"], e["field"]) for e in reply["errors"]] == [("INVALID_OPTION", "status")]
+        assert reply["errors"][0]["message"] == "The value is not a valid option for Status"
+        assert "lead" not in json.dumps(reply)
+        assert stored(session, session.bell)["firstName"] == "Ann"
+
+        session.role = "manager"
+        reply = session.update(session.bell, {"firstName": "Bo"})
+        assert reply["errors"][0]["message"] == "'lead' is not a valid option for Status"
+
+    def test_an_expression_that_fails_on_a_hidden_value(self, session, monkeypatch):
+        rule = ValidatorConfig(type="expression", params={"rule": "-notes < 0"})
+        monkeypatch.setattr(session.loader.get_entity("Contact"), "validators", [rule])
+        reply = session.update(session.bell, {"firstName": "Bo"})
+        assert [e["message"] for e in reply["errors"]] == ["Expression evaluation failed"]
+        session.role = "manager"
+        reply = session.update(session.bell, {"firstName": "Bo"})
+        assert SECRET in reply["errors"][0]["message"]
 
     def test_text_the_caller_sent_is_not_filled_in_with_hidden_values(self, session, monkeypatch):
         """A message can quote the caller's own value, placeholders and all."""

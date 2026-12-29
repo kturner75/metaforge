@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from metaforge.validation import UserContext
+from metaforge.validation.expressions.lexer import LexerError
+from metaforge.validation.expressions.parser import ParseError
+from metaforge.validation.expressions.references import referenced_fields
 
 if TYPE_CHECKING:
     from metaforge.metadata.loader import EntityModel, FieldDefinition, MetadataLoader
@@ -281,36 +285,62 @@ def readable_rows(
     ]
 
 
-def acknowledged_content(
-    shown: dict[str, Any],
+def hidden_content(
+    processed: dict[str, Any],
+    submitted: dict[str, Any],
     supplied: dict[str, Any],
-    stored: dict[str, Any] | None,
     entity_model: EntityModel,
     user_context: UserContext | None,
-) -> dict[str, Any]:
-    """What a warning token covers: the record shown, and the hidden values behind it.
+) -> dict[str, Any] | None:
+    """The hidden part of what a warning token covers; None if nothing is hidden.
 
-    Hidden values are the ones the caller sent and the ones already stored. Those
-    the server fills in follow from these, the caller and the clock, so they are
-    left out: a timestamp differs each time. Sent and stored values are kept
-    apart, so sending the right guess at a stored value still changes the content.
+    The caller sees the processed record without these values, so the token has to
+    notice when one is about to be saved differently. A value filled in from the
+    clock alone is new each time: for that one, the rule that filled it counts.
+
+    What the caller sent is kept apart from the values it became. Otherwise
+    sending the right guess at a stored value would be accepted, and confirm it.
 
     Args:
-        shown: The processed record, after the read policy
-        supplied: The caller's data, after any write policy
-        stored: The record before an update, None on create
+        processed: The record to save, defaults applied
+        submitted: The record before defaults (on update, merged with the stored one)
+        supplied: The caller's own data, after any write policy
     """
     hidden = unreadable_fields(entity_model, user_context)
     if not hidden:
-        return shown
-    return {
-        "shown": shown,
-        "supplied": {k: v for k, v in supplied.items() if k in hidden},
-        "stored": {k: v for k, v in (stored or {}).items() if k in hidden},
-        "caller": [user_context.user_id, user_context.tenant_id, user_context.roles]
-        if user_context
-        else None,
-    }
+        return None
+    values, clock = {}, {}
+    for name in hidden & processed.keys():
+        filled_in = processed[name] != submitted.get(name)
+        if filled_in and (rules := _clock_rules(entity_model, name)):
+            clock[name] = rules
+        else:
+            values[name] = processed[name]
+    sent = {name: value for name, value in supplied.items() if name in hidden}
+    return {"values": values, "clock": clock, "sent": sent}
+
+
+def _clock_rules(entity_model: EntityModel, name: str) -> list[str]:
+    """What fills a field in, if none of it reads the record or the user; else []."""
+    field = next((f for f in entity_model.fields if f.name == name), None)
+    if field is None or (field.default is not None and not field.auto):
+        return []
+    rules = []
+    for default in entity_model.defaults:
+        if default.field == name:
+            if default.when or not default.expression or _reads_data(default.expression):
+                return []
+            rules.append(default.expression)
+    return [*rules, "now"] if field.auto == "now" else rules
+
+
+def _reads_data(expression: str) -> bool:
+    """Whether an expression reads a field, a whole record or the user context."""
+    try:
+        fields = referenced_fields(expression, variables=())
+    except (LexerError, ParseError):
+        return True
+    return bool(fields) or re.search(r"\b(record|original)\b", expression) is not None
 
 
 def apply_field_write_policy(

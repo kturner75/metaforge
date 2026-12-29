@@ -535,6 +535,27 @@ class TestPicklistValidation:
         assert len(errors) == 0
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "field_type, value",
+        [
+            ("picklist", "gone"),
+            ("multi_picklist", ["gone", "a", "lost"]),
+            ("multi_picklist", "gone"),
+        ],
+    )
+    async def test_hidden_value_is_not_quoted(self, query_service, field_type, value):
+        """The value still fails, once, whatever it holds (MF-057)."""
+        validator = FieldConstraintValidator(
+            field=make_field(field_type=field_type, options=[{"value": "a", "label": "A"}])
+        )
+        ctx = make_ctx({"testField": value})
+        ctx.hidden_fields = {"testField"}
+        errors = await validator.validate(ctx, query_service)
+        assert [(e.code, e.message) for e in errors] == [
+            ("INVALID_OPTION", "The value is not a valid option for Test Field")
+        ]
+
+    @pytest.mark.asyncio
     async def test_multi_picklist_some_invalid(self, query_service):
         field = make_field(
             field_type="multi_picklist",

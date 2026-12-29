@@ -82,6 +82,7 @@ class WarningAcknowledgmentService:
         entity: str,
         record: dict[str, Any],
         warnings: list[ValidationError],
+        hidden: dict[str, Any] | None = None,
     ) -> str:
         """Generate an acknowledgment token for warnings.
 
@@ -89,17 +90,16 @@ class WarningAcknowledgmentService:
             entity: Entity name being saved
             record: The record data (with defaults applied)
             warnings: List of warning validation errors
+            hidden: What the caller may not read, when ``record`` leaves it out
 
         Returns:
             Signed acknowledgment token
         """
         expires_at = int(time.time()) + self.ttl_seconds
 
-        # Create content hash that binds token to specific data + warnings. It is
-        # keyed because the data can hold values the caller may not read: a guess
-        # at one could be checked against a plain hash.
-        content = self._create_content_string(entity, record, warnings)
-        content_hash = self._sign(content)[:16]
+        # Create content hash that binds token to specific data + warnings
+        content = self._create_content_string(entity, record, warnings, hidden)
+        content_hash = self._hash(content)[:16]
 
         # Create signature
         payload = f"{expires_at}.{content_hash}"
@@ -113,6 +113,7 @@ class WarningAcknowledgmentService:
         entity: str,
         record: dict[str, Any],
         warnings: list[ValidationError],
+        hidden: dict[str, Any] | None = None,
     ) -> bool:
         """Verify an acknowledgment token.
 
@@ -121,6 +122,7 @@ class WarningAcknowledgmentService:
             entity: Entity name being saved
             record: The current record data
             warnings: Current list of warnings
+            hidden: As for generate_token()
 
         Returns:
             True if token is valid
@@ -144,8 +146,8 @@ class WarningAcknowledgmentService:
             raise TokenInvalidError("Invalid acknowledgment token signature")
 
         # Verify content hash matches current data
-        content = self._create_content_string(entity, record, warnings)
-        expected_hash = self._sign(content)[:16]
+        content = self._create_content_string(entity, record, warnings, hidden)
+        expected_hash = self._hash(content)[:16]
         if parsed.content_hash != expected_hash:
             raise DataChangedError(
                 "Record data or warnings have changed since acknowledgment"
@@ -178,6 +180,7 @@ class WarningAcknowledgmentService:
         entity: str,
         record: dict[str, Any],
         warnings: list[ValidationError],
+        hidden: dict[str, Any] | None = None,
     ) -> str:
         """Create a canonical string representing the content to hash."""
         # Sort record keys for consistent hashing
@@ -187,7 +190,15 @@ class WarningAcknowledgmentService:
         warning_codes = sorted(w.code for w in warnings)
         warnings_str = json.dumps(warning_codes)
 
-        return f"{entity}:{record_str}:{warnings_str}"
+        content = f"{entity}:{record_str}:{warnings_str}"
+        if hidden is not None:
+            # Keyed, so the caller can't check a guess at a hidden value themselves
+            content += f":{self._sign(json.dumps(hidden, sort_keys=True, default=str))}"
+        return content
+
+    def _hash(self, content: str) -> str:
+        """Create SHA-256 hash of content."""
+        return hashlib.sha256(content.encode()).hexdigest()
 
     def _sign(self, payload: str) -> str:
         """Create HMAC signature of payload."""

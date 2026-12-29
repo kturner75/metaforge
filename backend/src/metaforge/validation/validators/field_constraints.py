@@ -131,7 +131,8 @@ class FieldConstraintValidator:
 
         # Picklist value validation
         if self.field.type in ("picklist", "multi_picklist"):
-            picklist_errors = self._validate_picklist(value)
+            hidden = field_name in ctx.hidden_fields
+            picklist_errors = self._validate_picklist(value, hidden)
             errors.extend(picklist_errors)
 
         return errors
@@ -273,8 +274,11 @@ class FieldConstraintValidator:
 
         return None
 
-    def _validate_picklist(self, value: Any) -> list[ValidationError]:
-        """Validate picklist value is one of the allowed options."""
+    def _validate_picklist(self, value: Any, hidden: bool = False) -> list[ValidationError]:
+        """Validate picklist value is one of the allowed options.
+
+        The message quotes the value, unless it is hidden from the user.
+        """
         errors = []
 
         if not self.field.options:
@@ -282,7 +286,16 @@ class FieldConstraintValidator:
 
         valid_values = {opt.get("value") for opt in self.field.options}
 
-        if self.field.type == "multi_picklist":
+        if hidden:
+            values = value if isinstance(value, list) else [value]
+            if any(v not in valid_values for v in values):
+                errors.append(ValidationError(
+                    message=f"The value is not a valid option for {self.field.display_name}",
+                    code="INVALID_OPTION",
+                    field=self.field.name,
+                    severity=Severity.ERROR,
+                ))
+        elif self.field.type == "multi_picklist":
             # Multi-select: value should be a list
             if isinstance(value, list):
                 for v in value:

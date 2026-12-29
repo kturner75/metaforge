@@ -50,7 +50,7 @@ from metaforge.auth import (
 )
 from metaforge.auth.endpoints import create_auth_router
 from metaforge.auth.permissions import (
-    acknowledged_content,
+    hidden_content,
     readable_entity,
     readable_rows,
     readable_selection,
@@ -670,15 +670,18 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
         shown = apply_field_read_policy(result.record, entity_model, user_context)
-        content = acknowledged_content(shown, request.data, None, entity_model, user_context)
+        unseen = hidden_content(
+            result.record, request.data, request.data, entity_model, user_context
+        )
         if request.acknowledgeWarnings:
             # Verify acknowledgment token
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    content,
+                    shown,
                     result.validation.warnings,
+                    unseen,
                 )
             except Exception:
                 return JSONResponse(
@@ -697,8 +700,9 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
             # Generate acknowledgment token and return warnings with processed record
             token = acknowledgment_service.generate_token(
                 entity,
-                content,
+                shown,
                 result.validation.warnings,
+                unseen,
             )
             return JSONResponse(
                 status_code=202,
@@ -906,14 +910,17 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
     # Handle warnings requiring acknowledgment
     if result.validation.warnings:
         shown = apply_field_read_policy(result.record, entity_model, user_context)
-        content = acknowledged_content(shown, request.data, original, entity_model, user_context)
+        unseen = hidden_content(
+            result.record, merged_data, request.data, entity_model, user_context
+        )
         if request.acknowledgeWarnings:
             try:
                 acknowledgment_service.verify_token(
                     request.acknowledgeWarnings,
                     entity,
-                    content,
+                    shown,
                     result.validation.warnings,
+                    unseen,
                 )
             except Exception:
                 return JSONResponse(
@@ -931,8 +938,9 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
         else:
             token = acknowledgment_service.generate_token(
                 entity,
-                content,
+                shown,
                 result.validation.warnings,
+                unseen,
             )
             return JSONResponse(
                 status_code=202,

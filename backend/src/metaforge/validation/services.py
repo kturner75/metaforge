@@ -274,7 +274,7 @@ class ValidationService:
                 if isinstance(result, Exception):
                     all_errors.append(
                         ValidationError(
-                            message=f"Field validator error: {result}",
+                            message=f"Field validator error{ctx.error_detail(result)}",
                             code="FIELD_VALIDATOR_ERROR",
                             severity=Severity.ERROR,
                         )
@@ -302,7 +302,7 @@ class ValidationService:
                 if isinstance(result, Exception):
                     all_errors.append(
                         ValidationError(
-                            message=f"Validator error: {result}",
+                            message=f"Validator error{ctx.error_detail(result)}",
                             code="VALIDATOR_ERROR",
                             severity=Severity.ERROR,
                         )
@@ -550,6 +550,7 @@ class EntityLifecycle:
             operation=operation,
             user_context=user_context,
             original_record=original,
+            hidden_fields=self.message_interpolator.hidden_fields,
         )
 
         validation_result = await self.validation_service.validate(

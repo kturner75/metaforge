@@ -7,6 +7,7 @@ This module defines the foundational types used across all validation layers:
 - Layer 3: Configured validators (tenant-scoped, stored in database)
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol
@@ -82,6 +83,8 @@ class ValidationContext:
         user_context: Tenant/user information (None for unauthenticated API calls)
         original_record: For UPDATE/DELETE, the existing record; None for CREATE
         entity_metadata: The full entity metadata including field definitions
+        hidden_fields: Fields the user may not read. Validate them like any other,
+            but never put their values in a message.
     """
 
     entity_name: str
@@ -90,6 +93,11 @@ class ValidationContext:
     user_context: UserContext | None = None
     original_record: dict[str, Any] | None = None
     entity_metadata: Any = None  # EntityModel, but avoiding circular import
+    hidden_fields: Collection[str] = ()
+
+    def error_detail(self, error: Exception) -> str:
+        """``": <error>"`` to end a message with; empty if it could quote a hidden value."""
+        return "" if self.hidden_fields else f": {error}"
 
 
 class QueryService(Protocol):

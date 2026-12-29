@@ -44,6 +44,20 @@ def allowed_operators(field_type: str) -> tuple[str, ...]:
     return (*_OPERATORS.get(field_type, ()), *_NULL_OPERATORS)
 
 
+def value_kind(field_type: str) -> str:
+    """How a field type's values are read: ``text``, ``number``, ``boolean``, ``date``,
+    ``datetime``, ``options``, or ``other`` for a value that is only ever empty or not."""
+    if field_type in _TEXT or field_type in ("picklist", "relation"):
+        return "text"
+    if field_type in _NUMBER:
+        return "number"
+    if field_type in _BOOLEAN:
+        return "boolean"
+    if field_type == "multi_picklist":
+        return "options"
+    return field_type if field_type in ("date", "datetime") else "other"
+
+
 def operand_shape(operator: str) -> str:
     """What an operator compares with: ``none``, ``single``, ``list`` or ``pair``."""
     if operator in _NULL_OPERATORS:

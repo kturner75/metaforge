@@ -258,6 +258,50 @@ filter:
             loader.reload()
         assert loader.get_dataset("plans") is not None
 
+    def test_keep_valid_leaves_out_only_what_is_wrong(self, root: Path, model, caplog) -> None:
+        datasets, filters = root / "datasets", root / "filters"
+        (datasets / "alone.yaml").write_text(
+            "dataset: { name: alone, entity: BenefitPlan, fields: [planName] }"
+        )
+        loader = DatasetLoader(root, model=model, keep_valid=True)
+        loader.load_all()
+        assert {d.name for d in loader.list_datasets()} == {"alone", "plans"}
+        assert not caplog.records
+
+        broken = {
+            "unparsed": b"dataset: [",
+            "bytes": b"dataset: { name: \xff }",
+            "day": b"dataset: { name: day, version: 2026-02-31 }",
+            "empty": b"",
+            "unknown-key": b"dataset: { name: x, entity: BenefitPlan, fields: [planName], sort: a}",
+        }
+        for name, content in broken.items():
+            (datasets / f"{name}.yaml").write_bytes(content)
+        (filters / "cheap.yaml").write_text("filter: [")  # and with it the dataset that uses it
+        loader.reload()
+        assert [d.name for d in loader.list_datasets()] == ["alone"]
+        assert loader.list_filters() == []
+        for name in (*broken, "cheap", "plans"):
+            assert f"{name}.yaml" in caplog.text
+        assert all(record.levelname == "ERROR" for record in caplog.records)
+
+    def test_keep_valid_keeps_neither_of_two_with_one_name(self, root: Path, caplog) -> None:
+        (root / "datasets" / "second.yaml").write_text(self.DATASET)
+        loader = DatasetLoader(root, keep_valid=True)
+        loader.load_all()
+        assert loader.list_datasets() == []
+        assert "second.yaml" in caplog.text and "defined twice" in caplog.text
+
+    def test_keep_valid_keeps_one_the_model_left_behind(self, root: Path, model, caplog) -> None:
+        text = self.DATASET.replace("planName", "gone")
+        (root / "datasets" / "plans.yaml").write_text(text)
+        loader = DatasetLoader(root, model=model, keep_valid=True)
+        loader.load_all()
+        assert "gone" in caplog.text and "plans.yaml" in caplog.text
+        records = {"BenefitPlan": [], "Client": []}
+        with pytest.raises(DatasetDefinitionError, match="gone"):
+            run_dataset(loader.get_dataset("plans"), records, model=model, access=EVERYTHING)
+
     def test_named_directories(self, root: Path) -> None:
         loader = DatasetLoader(datasets_dir=root / "datasets", filters_dir=root / "filters")
         loader.load_all()

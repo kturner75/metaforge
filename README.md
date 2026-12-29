@@ -96,6 +96,8 @@ result.left_out  # fields the dataset names but the caller may not read
 
 Pass only records the caller may read: a run hides fields, but it can't tell whose a record is. The format is described in `backend/src/metaforge/metadata/schemas/dataset.schema.json` and `filter.schema.json`.
 
+The server runs the datasets in `metadata/datasets/` as database queries, for the signed-in caller (see [Persistence & API Contract](#4-persistence--api-contract)).
+
 Database URL, seed scripts, and test logins are in [docs/development.md](docs/development.md). Use whatever virtualenv you create; the seed commands below assume a repo-root `.venv`.
 
 ### Auth Setup (Local Dev)
@@ -187,6 +189,15 @@ Adapter interface: Load metadata → generate tables/models → CRUD + query.
 Generic endpoint: `POST /api/query/{entity}`
 Payload: `{ fields, filter, sort, groupBy, aggregate, limit, offset }`
 Relation fields come back with hydrated display values. Formatting follows the field-type registry.
+Records without a value (null) match the filter operators `neq` and `notIn` (from v0.8.0), and no other comparison.
+
+Datasets: `GET /api/datasets` lists the ones the caller can run, with their parameters. `POST /api/datasets/{name}/run` runs one:
+
+```json
+{ "parameters": { "industry": "finance" }, "limit": 25, "offset": 0 }
+```
+
+Each key can be left out, and `"limit": null` returns every record. The answer has `data` (each record's `id`, `values`, and `children` for a dataset that includes them), `leftOut` (what the dataset names but the caller can't read) and `pagination`. Errors: 404 unknown dataset, 403 not readable by the caller, 400 wrong parameters or page, 422 a definition that doesn't fit the model or a stored value the filter can't read.
 
 CRUD: `POST /api/entities/{entity}`, `GET /api/entities/{entity}/{id}`, `PUT` and `DELETE` on the same path.
 Migrations: Alembic diff from metadata changes (preview/apply).

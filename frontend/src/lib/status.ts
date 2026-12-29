@@ -96,8 +96,8 @@ export function resolveStatusFilter(
 /**
  * The buttons' counts from the aggregate endpoint's rows ({[field]: value, count: n}), in
  * needs-action order, leaving out states with no records. Values the field doesn't list come
- * last, as neutral. With hideClosed, All counts open states only (records with no status
- * included in neither).
+ * last, as neutral. Records with no status count only in All. With hideClosed, All leaves out the
+ * closed states and still counts those records, as the list does: notIn matches an empty value.
  */
 export function statusCounts(
   field: FieldMetadata,
@@ -131,7 +131,7 @@ export function statusCounts(
   }
 
   const shown = hideClosed ? counts.filter((c) => !c.closed) : counts
-  const total = shown.reduce((sum, c) => sum + c.count, 0) + (hideClosed ? 0 : unset)
+  const total = shown.reduce((sum, c) => sum + c.count, 0) + unset
   return { total, counts }
 }
 

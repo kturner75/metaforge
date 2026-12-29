@@ -2,13 +2,15 @@
 
 Tools are organized into three categories:
 - Metadata discovery: list_entities, get_entity_metadata
-- Read operations: query_records, get_record, aggregate_records, list/get_view_configs
+- Read operations: query_records, get_record, aggregate_records, list/get_view_configs,
+  list_datasets, run_dataset
 - Write operations: create/update/delete_record, create/update_view_config
 """
 
-from typing import Any
+from typing import Annotated, Any
 
 from fastmcp import FastMCP
+from pydantic import WithJsonSchema
 
 from metaforge.auth.accounts import (
     account_errors,
@@ -16,6 +18,7 @@ from metaforge.auth.accounts import (
     find_record,
     shared_account_error,
 )
+from metaforge.auth.datasets import DEFAULT_LIMIT, DatasetReader
 from metaforge.auth.permissions import (
     apply_field_read_policy,
     can_access_entity,
@@ -27,6 +30,7 @@ from metaforge.auth.permissions import (
     without_primary_key,
     without_secret_fields,
 )
+from metaforge.datasets import DatasetError
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
 from metaforge.metadata.loader import account_entity
 from metaforge.metadata.status import (
@@ -54,6 +58,10 @@ mcp = FastMCP(
         "(3) use query_records or aggregate_records to read data, "
         "(4) use create/update/delete_record to write data, "
         "(5) use create_view_config to build live dashboards and views.\n\n"
+        "Datasets: named selections of records, their parents' fields and their children, "
+        "defined in metadata. list_datasets shows the ones you can run and their parameters; "
+        "run_dataset(name, parameters) runs one. Prefer a dataset that fits over writing the "
+        "same filter yourself.\n\n"
         "Entity Design Sandbox (ADR-0013): draft_entity(yaml) → generate_fake_data(entity, count) "
         "→ iterate with update_draft_entity(name, yaml) → promote_entity(name) or dismiss_entity(name). "
         "Draft entities appear in the UI with a DRAFT badge immediately after draft_entity().\n\n"
@@ -61,6 +69,7 @@ mcp = FastMCP(
         "{\"field\": \"status\", \"operator\": \"eq\", \"value\": \"active\"}]}\n"
         "Filter operators: eq, neq, gt, gte, lt, lte, in, notIn, contains, "
         "startsWith, isNull, isNotNull, between\n"
+        "Records without a value match neq and notIn.\n"
         "A condition can also be a group of its own, with \"operator\" \"and\" or \"or\".\n"
         "Sort format: [{\"field\": \"name\", \"direction\": \"asc\"}]\n"
         "Measure format: [{\"field\": \"id\", \"aggregate\": \"count\"}]\n"
@@ -364,6 +373,70 @@ def get_view_config(config_id: str) -> dict[str, Any]:
     if not config:
         return {"error": f"Config '{config_id}' not found"}
     return config.to_dict()
+
+
+def _dataset_reader(svc: MetaForgeServices) -> DatasetReader:
+    """The datasets as the MCP user sees them."""
+    user_context = get_mcp_user_context()
+
+    def can_read(entity_model) -> bool:
+        if user_context is None:  # as in query_records: anything but the accounts
+            return account_entity(entity_model.name) is None
+        allowed, _ = can_access_entity(
+            entity_model.name, entity_model.scope, "read", user_context, entity_model=entity_model
+        )
+        return allowed
+
+    return DatasetReader(
+        svc.dataset_loader,
+        svc.metadata_loader,
+        user_context,
+        can_read,
+        lambda entity_model: _resolve_adapter(svc, entity_model),
+    )
+
+
+@mcp.tool()
+def list_datasets() -> dict[str, Any]:
+    """List the datasets you can run: named selections of records defined in metadata.
+
+    Each has a name, description, entity, version and the parameters a run takes.
+    A parameter whose default is null needs a value.
+    """
+    return _dataset_reader(_get_services()).list()
+
+
+# Checked by DatasetReader, so a wrong value gets the same answer as through the API
+_WholeNumber = Annotated[Any, WithJsonSchema({"type": "integer"})]
+_WholeNumberOrNull = Annotated[
+    Any, WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "null"}]})
+]
+
+
+@mcp.tool()
+def run_dataset(
+    name: str,
+    parameters: dict[str, Any] | None = None,
+    limit: _WholeNumberOrNull = DEFAULT_LIMIT,
+    offset: _WholeNumber = 0,
+) -> dict[str, Any]:
+    """Run a dataset and return the records it selects.
+
+    Each record has its id, its values by field (a parent's field as
+    "companyId.name") and, for a dataset that includes them, its children by
+    entity. "leftOut" lists what the dataset names but you may not read.
+
+    Args:
+        name: Dataset name, from list_datasets.
+        parameters: Values for the dataset's parameters, by name.
+        limit: Max records to return (default 25). null returns all of them.
+        offset: Number of records to skip for pagination.
+    """
+    request = {"parameters": parameters, "limit": limit, "offset": offset}
+    try:
+        return _dataset_reader(_get_services()).run(name, request)
+    except DatasetError as e:
+        return {"error": str(e)}
 
 
 # =============================================================================

@@ -1,13 +1,22 @@
 """SQLite persistence adapter."""
 
 import sqlite3
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from metaforge.datasets import DatasetDefinition, ReadAccess
+from metaforge.datasets.check import Model
 from metaforge.metadata.loader import EntityModel, FieldDefinition
 from metaforge.core.types import get_storage_type
 from metaforge.persistence.cascade import chunks, plan_delete
+from metaforge.persistence.datasets import (
+    DatasetPage,
+    SQLiteConditions,
+    SQLiteDialect,
+    run_dataset_query,
+)
 from metaforge.persistence.filters import (
     build_where,
     check_field,
@@ -26,11 +35,13 @@ class SQLiteAdapter:
         self.db_path = str(db_path)
         self.conn: sqlite3.Connection | None = None
         self._sequence_service: SequenceService | None = None
+        self._dataset_conditions = SQLiteConditions()
 
     def connect(self) -> None:
         """Establish database connection."""
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self._dataset_conditions.register(self.conn)
         # Initialize sequence service
         self._sequence_service = SequenceService(self.conn)
 
@@ -527,6 +538,31 @@ class SQLiteAdapter:
         rows = [dict(row) for row in cursor.fetchall()]
 
         return {"data": rows, "total": len(rows)}
+
+    def run_dataset(
+        self,
+        dataset: DatasetDefinition,
+        *,
+        model: Model,
+        access: ReadAccess,
+        tenant_id: str | None,
+        parameters: Mapping[str, Any] | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> DatasetPage:
+        """Run a dataset (MF-053); see ``persistence/datasets.py``."""
+        if not self.conn:
+            raise RuntimeError("Database not connected")
+        return run_dataset_query(
+            SQLiteDialect(self, self._dataset_conditions),
+            dataset,
+            model=model,
+            access=access,
+            tenant_id=tenant_id,
+            parameters=parameters,
+            limit=limit,
+            offset=offset,
+        )
 
     def drop_entity_table(self, entity_name: str) -> None:
         """Drop the table for an entity (used by the sandbox to discard draft data)."""

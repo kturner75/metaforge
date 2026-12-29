@@ -27,13 +27,17 @@ Helper methods:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
 from metaforge.core.types import get_storage_type
+from metaforge.datasets import DatasetDefinition, ReadAccess
+from metaforge.datasets.check import Model
 from metaforge.metadata.loader import EntityModel
 from metaforge.metadata.status import rank_case
 from metaforge.persistence.cascade import chunks, plan_delete
+from metaforge.persistence.datasets import DatasetPage, PostgreSQLDialect, run_dataset_query
 from metaforge.persistence.filters import (
     build_where,
     check_field,
@@ -639,6 +643,35 @@ class PostgreSQLAdapter:
         rows = [dict(row) for row in cursor.fetchall()]
 
         return {"data": rows, "total": len(rows)}
+
+    # ------------------------------------------------------------------
+    # Datasets
+    # ------------------------------------------------------------------
+
+    def run_dataset(
+        self,
+        dataset: DatasetDefinition,
+        *,
+        model: Model,
+        access: ReadAccess,
+        tenant_id: str | None,
+        parameters: Mapping[str, Any] | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> DatasetPage:
+        """Run a dataset (MF-053); see ``persistence/datasets.py``."""
+        if not self.conn:
+            raise RuntimeError("Database not connected")
+        return run_dataset_query(
+            PostgreSQLDialect(self),
+            dataset,
+            model=model,
+            access=access,
+            tenant_id=tenant_id,
+            parameters=parameters,
+            limit=limit,
+            offset=offset,
+        )
 
     # ------------------------------------------------------------------
     # Relation hydration

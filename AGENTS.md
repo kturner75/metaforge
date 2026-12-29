@@ -269,15 +269,20 @@ A **dataset** is metadata naming an entity, which of its records to select and w
 return. A **saved filter** is a selection that datasets for the same entity can share. They live in
 `metadata/datasets/*.yaml` and `metadata/filters/*.yaml`, are loaded by `DatasetLoader` and validated
 by `dataset.schema.json` and `filter.schema.json`, whose descriptions document the format. The light
-core checks them and runs them over records in memory, for thousands of records. Not wired into the
-server yet: no API, MCP tool, reload or database query.
+core checks them and runs them over records in memory, for thousands of records. The server runs them
+as database queries (MF-053): `GET /api/datasets`, `POST /api/datasets/{name}/run` and the MCP tools
+`list_datasets` and `run_dataset`. Both reloads read them again.
 
 ### Key Files
 - `backend/src/metaforge/datasets/types.py`: definitions, `ReadAccess`, results, errors
 - `backend/src/metaforge/datasets/loader.py`: `DatasetLoader` (+ `from_documents()`), parsing
 - `backend/src/metaforge/datasets/check.py`: checks against the model, on load and on every run
 - `backend/src/metaforge/datasets/values.py`: operators per field type, reading and comparing values
-- `backend/src/metaforge/datasets/run.py`: `run_dataset()`
+- `backend/src/metaforge/datasets/plan.py`: `plan_run()`, what every run settles before it reads a record
+- `backend/src/metaforge/datasets/run.py`: `run_dataset()`, in memory
+- `backend/src/metaforge/persistence/datasets.py`: the same run as SQL, for both adapters'
+  `run_dataset()`. A changed rule in `values.py` needs its PostgreSQL form here; SQLite calls `values.py`
+- `backend/src/metaforge/auth/datasets.py`: `DatasetReader`, shared by the API and the MCP tools
 - `backend/src/metaforge/core/filters.py`: operator names and nesting limit, shared with queries
 - `backend/tests/fixtures/datasets/`: the shared cases (see its README). Every way of running a
   dataset must pass them unchanged, so a rule that changes what comes back starts with a case there
@@ -311,6 +316,13 @@ dataset:
   condition already settles the answer. A value that is only returned is returned as stored. Children
   are read only for selected parents.
 - An empty list given as a parameter counts as missing, so it can't switch a `notIn` off.
+- On the server the access comes only from the signed-in caller, and the tenant rule holds for the
+  dataset's entity, every parent and every child. Another tenant's parent reads as empty.
+- The server logs a definition file it can't load and keeps the others. One that no longer fits the
+  model stays, and running it says which field is gone.
+- A dataset can't mix draft and live entities: they are in separate databases.
+- In `/api/query` and `/api/aggregate` filters too, records without a value (null) match `neq` and
+  `notIn`. A view with `hideClosed` therefore shows, and counts, records with no status.
 
 ## MCP Server
 
@@ -337,9 +349,9 @@ metaforge mcp                            # CLI entry point
 }
 ```
 
-### Tools (17 total)
+### Tools (19 total)
 - **Discovery**: `list_entities`, `get_entity_metadata`
-- **Read**: `query_records`, `get_record`, `aggregate_records`, `list_view_configs`, `get_view_config`
+- **Read**: `query_records`, `get_record`, `aggregate_records`, `list_view_configs`, `get_view_config`, `list_datasets`, `run_dataset`
 - **Write**: `create_record`, `update_record`, `delete_record`, `create_view_config`, `update_view_config`
 - **Sandbox**: `draft_entity`, `update_draft_entity`, `generate_fake_data`, `promote_entity`, `dismiss_entity`
 

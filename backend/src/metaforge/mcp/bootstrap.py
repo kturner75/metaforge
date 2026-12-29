@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from metaforge.datasets import DatasetLoader
 from metaforge.layouts import LayoutLoader
 from metaforge.metadata.loader import MetadataLoader
 from metaforge.persistence import DatabaseConfig, DraftAdapter, PersistenceAdapter, create_adapter
@@ -37,6 +38,7 @@ class MetaForgeServices:
     config_store: SavedConfigStore
     view_loader: ViewConfigLoader
     layout_loader: LayoutLoader
+    dataset_loader: DatasetLoader
     screen_loader: ScreenConfigLoader
     base_path: Path
     sandbox: SandboxService | None = None
@@ -122,6 +124,10 @@ def initialize_services(base_path: Path | None = None) -> MetaForgeServices:
     layout_loader = LayoutLoader(metadata_path / "layouts")
     layout_loader.load_all()
 
+    # Datasets and saved filters (MF-053); a broken file is logged, not fatal
+    dataset_loader = DatasetLoader(metadata_path, model=metadata_loader, keep_valid=True)
+    dataset_loader.load_all()
+
     # Screen configs
     screen_loader = ScreenConfigLoader(metadata_path / "screens")
     screen_loader.load_all()
@@ -136,6 +142,7 @@ def initialize_services(base_path: Path | None = None) -> MetaForgeServices:
         config_store=config_store,
         view_loader=view_loader,
         layout_loader=layout_loader,
+        dataset_loader=dataset_loader,
         screen_loader=screen_loader,
         base_path=base_path,
     )
@@ -148,12 +155,13 @@ def reload_metadata(services: MetaForgeServices) -> dict[str, int]:
     """Reload all metadata from disk without reinitializing database connections.
 
     Re-scans metadata/entities/, metadata/drafts/, metadata/views/,
-    metadata/layouts/, and metadata/screens/.  New entity tables are created via
+    metadata/layouts/, metadata/datasets/, metadata/filters/, and
+    metadata/screens/.  New entity tables are created via
     ``CREATE TABLE IF NOT EXISTS``; existing tables are left intact.
     Lifecycle factories are recreated so they reference the updated metadata.
 
     Returns a count summary dict with keys ``entities``, ``views``,
-    ``layouts``, ``screens``.
+    ``layouts``, ``datasets``, ``screens``.
     """
     secret_key = os.environ.get(
         "METAFORGE_SECRET_KEY", "dev-secret-key-change-in-production"
@@ -190,7 +198,11 @@ def reload_metadata(services: MetaForgeServices) -> dict[str, int]:
     services.layout_loader.reload()
     layout_count = len(services.layout_loader.list_layouts())
 
-    # 6. Reload screen configs
+    # 6. Reload datasets and saved filters (MF-053)
+    services.dataset_loader.reload()
+    dataset_count = len(services.dataset_loader.list_datasets())
+
+    # 7. Reload screen configs
     services.screen_loader.reload()
     screen_count = len(services.screen_loader.list_screens())
 
@@ -198,5 +210,6 @@ def reload_metadata(services: MetaForgeServices) -> dict[str, int]:
         "entities": entity_count,
         "views": view_count,
         "layouts": layout_count,
+        "datasets": dataset_count,
         "screens": screen_count,
     }

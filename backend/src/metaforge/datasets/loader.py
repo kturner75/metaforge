@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable, Mapping
+import logging
+from collections.abc import Callable, Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,8 @@ from metaforge.datasets.types import (
 from metaforge.datasets.values import is_empty
 from metaforge.metadata.validator import _json_path, _load_registry, _load_schema
 
+logger = logging.getLogger(__name__)
+
 # Each group is a map and a list; the rest leaves room around the groups.
 _MAX_DOCUMENT_DEPTH = 2 * MAX_FILTER_DEPTH + 10
 
@@ -53,6 +56,12 @@ class DatasetLoader:
     Unlike file layouts, nothing is skipped or replaced: a file that isn't a
     definition and a second definition with the same name are errors. A
     directory that does not exist is skipped.
+
+    A server that must start whatever its files hold passes ``keep_valid=True``.
+    A definition that can't be loaded is then logged with its file and left out,
+    and the others stay. Of two with one name, neither is kept. One that only
+    doesn't fit the model is logged too but stays, so running it says what is
+    wrong instead of that it doesn't exist.
     """
 
     def __init__(
@@ -62,6 +71,7 @@ class DatasetLoader:
         datasets_dir: Path | str | None = None,
         filters_dir: Path | str | None = None,
         model: Model | None = None,
+        keep_valid: bool = False,
         _documents: tuple[list[Any], list[Any]] | None = None,
     ):
         if metadata_path is None and datasets_dir is None and _documents is None:
@@ -72,6 +82,7 @@ class DatasetLoader:
         self.datasets_dir = _directory(datasets_dir, base, "datasets")
         self.filters_dir = _directory(filters_dir, base, "filters")
         self.model = model
+        self.keep_valid = keep_valid
         self._documents = _documents
         self.datasets: dict[str, DatasetDefinition] = {}
         self.filters: dict[str, FilterDefinition] = {}
@@ -98,34 +109,60 @@ class DatasetLoader:
         return loader
 
     def load_all(self) -> None:
-        """Load every definition. If one is wrong, what was loaded before stays."""
+        """Load every definition. If it fails, what was loaded before stays."""
         if self._documents is not None:
             dataset_docs = [("", document) for document in self._documents[0]]
             filter_docs = [("", document) for document in self._documents[1]]
         else:
-            dataset_docs = _read_directory(self.datasets_dir)
-            filter_docs = _read_directory(self.filters_dir)
+            dataset_docs = _read_directory(self.datasets_dir, self._report)
+            filter_docs = _read_directory(self.filters_dir, self._report)
 
-        filters: dict[str, FilterDefinition] = {}
-        for source, document in filter_docs:
-            saved = parse_filter(document, source=source)
-            if saved.name in filters:
-                raise DatasetDefinitionError(f"filter '{saved.name}'{source} is defined twice")
-            if self.model is not None:
-                check_filter(saved, self.model)
-            filters[saved.name] = saved
+        filters = self._load("filter", filter_docs, parse_filter, check_filter)
 
-        datasets: dict[str, DatasetDefinition] = {}
-        for source, document in dataset_docs:
-            dataset = parse_dataset(document, filters, source=source)
-            if dataset.name in datasets:
-                raise DatasetDefinitionError(
-                    f"dataset '{dataset.name}'{source} is defined twice", dataset=dataset.name
-                )
-            if self.model is not None:
-                check_dataset(dataset, self.model)
-            datasets[dataset.name] = dataset
+        def parse(document: Any, *, source: str) -> DatasetDefinition:
+            return parse_dataset(document, filters, source=source)
+
+        datasets = self._load("dataset", dataset_docs, parse, check_dataset)
         self.filters, self.datasets = filters, datasets
+
+    def _load(
+        self,
+        kind: str,
+        documents: list[tuple[str, Any]],
+        parse: Callable[..., Any],
+        check: Callable[[Any, Model], Any],
+    ) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        twice: set[str] = set()
+        for source, document in documents:
+            try:
+                definition = parse(document, source=source)
+            except DatasetDefinitionError as exc:
+                self._report(exc)
+                continue
+            name = definition.name
+            if name in found:
+                twice.add(name)
+                self._report(
+                    DatasetDefinitionError(
+                        f"{kind} '{name}'{source} is defined twice",
+                        dataset=name if kind == "dataset" else None,
+                    )
+                )
+                continue
+            if self.model is not None:
+                try:
+                    check(definition, self.model)
+                except DatasetDefinitionError as exc:
+                    self._report(exc, source)
+            found[name] = definition
+        return {name: definition for name, definition in found.items() if name not in twice}
+
+    def _report(self, error: DatasetDefinitionError, source: str = "") -> None:
+        """Raise what is wrong with a definition, or log it when the others are to stay."""
+        if not self.keep_valid:
+            raise error
+        logger.error("Dataset metadata: %s%s", error, source)
 
     def reload(self) -> None:
         """Read the definitions again from the same place."""
@@ -170,16 +207,22 @@ def _directory(explicit: Path | str | None, base: Path | None, name: str) -> Pat
     return base / name if base is not None else None
 
 
-def _read_directory(path: Path | None) -> list[tuple[str, Any]]:
+def _read_directory(
+    path: Path | None, report: Callable[[DatasetDefinitionError], None]
+) -> list[tuple[str, Any]]:
     """(source for messages, document) of each YAML file."""
     documents = []
     if path is not None and path.exists():
         for file in sorted(path.glob("*.yaml")):
-            with open(file, encoding="utf-8") as stream:
-                try:
+            try:
+                with open(file, encoding="utf-8") as stream:
                     document = yaml.load(stream, Loader=_UniqueKeyLoader)
-                except (yaml.YAMLError, RecursionError) as exc:
-                    raise DatasetDefinitionError(f"{file} can't be read: {exc}") from exc
+            # ValueError: not UTF-8, or a date that doesn't exist
+            except (yaml.YAMLError, RecursionError, ValueError, OSError) as exc:
+                error = DatasetDefinitionError(f"{file} can't be read: {exc}")
+                error.__cause__ = exc
+                report(error)
+                continue
             documents.append((f" ({file})", document))
     return documents
 

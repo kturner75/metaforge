@@ -25,6 +25,11 @@ ROLE_HIERARCHY = {
 # Global entities that require admin role for write operations
 GLOBAL_ENTITIES = {"User", "Tenant", "TenantMembership"}
 
+# Fields nobody sees or sets through the API or the MCP tools, whatever their role
+# or the field policies in the metadata. The server itself still can: sign-in,
+# registration and password changes use the database adapter directly.
+SECRET_FIELDS = {"User": {"passwordHash"}}
+
 
 def _role_level(role: str | None) -> int:
     """Return numeric level for a role name, 0 if unknown/None."""
@@ -146,6 +151,27 @@ def get_effective_tenant_filter(
     return {"tenantId": {"eq": user_context.tenant_id}}
 
 
+def secret_fields(entity_model: EntityModel) -> set[str]:
+    """Names of the entity's fields that no role may see or set.
+
+    Case is ignored, because it is in the database: an entity called ``user``
+    is stored in the same table as ``User``. A secret counts even if the entity
+    doesn't declare it, because a record holds every column of its table.
+    """
+    names: set[str] = set()
+    for entity_name, secrets in SECRET_FIELDS.items():
+        if entity_name.lower() == entity_model.name.lower():
+            names |= secrets
+    lowered = {name.lower() for name in names}
+    return names | {f.name for f in entity_model.fields if f.name.lower() in lowered}
+
+
+def without_secret_fields(data: dict, entity_model: EntityModel) -> dict:
+    """What a caller sent, less the fields no role may set."""
+    secrets = secret_fields(entity_model)
+    return {name: value for name, value in data.items() if name not in secrets}
+
+
 def get_field_access(
     field_def: "FieldDefinition",
     user_context: UserContext | None,
@@ -161,6 +187,9 @@ def get_field_access(
     Returns:
         {"read": bool, "write": bool}
     """
+    if entity_model and field_def.name in secret_fields(entity_model):
+        return {"read": False, "write": False}
+
     user_level = _user_role_level(user_context)
 
     # Look up field policy: entity-level policies take precedence over field-level
@@ -196,7 +225,8 @@ def unreadable_fields(entity_model: EntityModel, user_context: UserContext | Non
     if entity_model.permissions:  # entity-level policies win, as in get_field_access()
         policies.update(entity_model.permissions.field_policies)
     user_level = _user_role_level(user_context)
-    return {name for name, policy in policies.items() if user_level < _role_level(policy.read)}
+    hidden = {name for name, policy in policies.items() if user_level < _role_level(policy.read)}
+    return hidden | secret_fields(entity_model)
 
 
 def readable_entity(entity_model: EntityModel, user_context: UserContext | None) -> EntityModel:
@@ -258,7 +288,11 @@ def apply_field_read_policy(
     if metadata_loader is not None:
         for field in entity_model.fields:
             related = metadata_loader.get_entity(field.relation.entity) if field.relation else None
-            if related and field.relation.display_field in unreadable_fields(related, user_context):
+            if related is None:
+                continue
+            # Any case, as in the database; and nothing that isn't one of its fields
+            readable = {f.name.lower() for f in readable_entity(related, user_context).fields}
+            if field.relation.display_field.lower() not in readable:
                 result.pop(f"{field.name}_display", None)
 
     return result
@@ -369,6 +403,7 @@ def apply_field_write_policy(
     if entity_model is None:
         return data
 
+    data = without_secret_fields(data, entity_model)
     perms = entity_model.permissions
     if perms is None or not perms.field_policies:
         return data

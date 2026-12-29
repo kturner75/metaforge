@@ -22,25 +22,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from metaforge.core.filters import CONDITION_OPERATORS, GROUP_OPERATORS, MAX_FILTER_DEPTH
 from metaforge.metadata.loader import EntityModel, account_entity, is_tenant_filtered
 
-GROUP_OPERATORS = ("and", "or")
-
 _COMPARISONS = {"eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
-
-CONDITION_OPERATORS = (
-    *_COMPARISONS,
-    "in",
-    "notIn",
-    "contains",
-    "startsWith",
-    "isNull",
-    "isNotNull",
-    "between",
-)
-
-# Far deeper than a person would write; keeps a runaway filter a clear error.
-MAX_FILTER_DEPTH = 50
 
 
 class InvalidQueryError(ValueError):

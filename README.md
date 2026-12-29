@@ -66,6 +66,36 @@ referenced_fields('status == "active" && len(name) > 3')  # {"status", "name"}
 
 `validate_record` is synchronous and needs no database. Pass `query=fn` (`fn(entity, filter, tenant_id) -> rows`) to run uniqueness and reference checks against your own data.
 
+The light core also runs **datasets** (from v0.7.0): a named selection of records and fields, defined in YAML or in documents you keep yourself.
+
+```python
+from metaforge.datasets import ALL_FIELDS, DatasetLoader, ReadAccess, run_dataset
+
+datasets = DatasetLoader.from_documents([{
+    "dataset": {
+        "name": "plans-by-pbm",
+        "entity": "BenefitPlan",
+        "parameters": {"pbm": {"required": True}},
+        "filter": {"conditions": [
+            {"field": "clientId.pbm", "operator": "eq", "value": {"param": "pbm"}},
+        ]},
+        "fields": ["planName", "clientId.legalName"],
+    }
+}], model=loader)  # or DatasetLoader("metadata", model=loader) for datasets/ and filters/
+
+result = run_dataset(
+    datasets.get_dataset("plans-by-pbm"),
+    {"BenefitPlan": plans, "Client": clients},  # lists of dicts
+    model=loader,
+    access=ReadAccess({"BenefitPlan": ALL_FIELDS, "Client": ["legalName", "pbm"]}),
+    parameters={"pbm": "A"},
+)
+[row.values for row in result.rows]  # [{"planName": ..., "clientId.legalName": ...}]
+result.left_out  # fields the dataset names but the caller may not read
+```
+
+Pass only records the caller may read: a run hides fields, but it can't tell whose a record is. The format is described in `backend/src/metaforge/metadata/schemas/dataset.schema.json` and `filter.schema.json`.
+
 Database URL, seed scripts, and test logins are in [docs/development.md](docs/development.md). Use whatever virtualenv you create; the seed commands below assume a repo-root `.venv`.
 
 ### Auth Setup (Local Dev)

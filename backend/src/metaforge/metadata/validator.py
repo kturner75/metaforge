@@ -48,6 +48,8 @@ _SUBDIR_SCHEMA: dict[str, str] = {
     "views": "view.schema.json",
     "screens": "screen.schema.json",
     "layouts": "layout.schema.json",
+    "datasets": "dataset.schema.json",
+    "filters": "filter.schema.json",
 }
 
 
@@ -88,6 +90,8 @@ def _load_registry() -> Registry:
         "view.schema.json",
         "screen.schema.json",
         "layout.schema.json",
+        "dataset.schema.json",
+        "filter.schema.json",
     ]
     resources = []
     for name in schema_names:

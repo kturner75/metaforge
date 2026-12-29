@@ -263,6 +263,55 @@ where it belongs.
 run in order on read and in reverse on write; non-invertible ones (`trim`, case) write as identity.
 See MF-ADR-0014 in Notion.
 
+## Datasets (MF-ADR-0022, MF-052)
+
+A **dataset** is metadata naming an entity, which of its records to select and which fields to
+return. A **saved filter** is a selection that datasets for the same entity can share. They live in
+`metadata/datasets/*.yaml` and `metadata/filters/*.yaml`, are loaded by `DatasetLoader` and validated
+by `dataset.schema.json` and `filter.schema.json`, whose descriptions document the format. The light
+core checks them and runs them over records in memory, for thousands of records. Not wired into the
+server yet: no API, MCP tool, reload or database query.
+
+### Key Files
+- `backend/src/metaforge/datasets/types.py`: definitions, `ReadAccess`, results, errors
+- `backend/src/metaforge/datasets/loader.py`: `DatasetLoader` (+ `from_documents()`), parsing
+- `backend/src/metaforge/datasets/check.py`: checks against the model, on load and on every run
+- `backend/src/metaforge/datasets/values.py`: operators per field type, reading and comparing values
+- `backend/src/metaforge/datasets/run.py`: `run_dataset()`
+- `backend/src/metaforge/core/filters.py`: operator names and nesting limit, shared with queries
+- `backend/tests/fixtures/datasets/`: the shared cases (see its README). Every way of running a
+  dataset must pass them unchanged, so a rule that changes what comes back starts with a case there
+
+### YAML shape
+```yaml
+dataset:
+  name: plans-needing-pharmacy-review
+  entity: BenefitPlan
+  parameters:
+    pbm: { required: true }         # or { default: A }; a run never goes without a value
+  filter:                           # or { use: <saved filter> }, also as one item of a group
+    operator: and
+    conditions:
+      - { field: clientId.pbm, operator: eq, value: { param: pbm } }   # one step up, to a parent
+      - operator: or
+        conditions:
+          - { field: planType, operator: eq, value: hdhp }
+          - { field: genericRxCopay, operator: isNull }
+  fields: [planName, clientId.legalName]                               # or "*"
+  # include: [{ entity: Child, via: planId, fields: [name] }]          # one level down
+```
+
+### Rules worth knowing
+- The host passes **only records the caller may read**, and a `ReadAccess` saying which fields.
+  Unreadable fields and child types are left out and listed in `result.left_out`; a filter on one,
+  or an include through one, is refused. The `permissions` in entity YAML aren't looked at.
+- Empty (missing, null, blank text, empty list) matches only `isNull`, `neq` and `notIn`.
+- A datetime without a time zone is read as UTC. Text is exact about upper and lower case.
+- A stored value a condition reads that isn't of its field's type stops the run, even when another
+  condition already settles the answer. A value that is only returned is returned as stored. Children
+  are read only for selected parents.
+- An empty list given as a parameter counts as missing, so it can't switch a `notIn` off.
+
 ## MCP Server
 
 The MCP (Model Context Protocol) server exposes MetaForge's APIs to AI agents (Claude Desktop, etc.).

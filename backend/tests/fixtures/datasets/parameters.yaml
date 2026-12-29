@@ -1,0 +1,452 @@
+# Parameters and saved filters.
+# See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+        - { name: clientSince, type: date }
+        - { name: featuredPlanId, type: relation, relation: { entity: BenefitPlan } }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: administratorId, type: relation, relation: { entity: Client } }
+        - { name: basePlanId, type: relation, relation: { entity: BenefitPlan } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: effectiveDate, type: date }
+
+access: { BenefitPlan: "*", Client: "*" }
+
+# P5's client, administrator and base plan aren't in the records; P6 has none.
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, pbm: A, clientSince: "2020-01-01", featuredPlanId: P1 }
+    - { id: C2, legalName: Bolt LLC, pbm: B, clientSince: "2024-06-30", featuredPlanId: P4 }
+    - { id: C3, legalName: Crane Co, pbm: null, clientSince: null, featuredPlanId: P1 }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      administratorId: C3
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      effectiveDate: "2026-01-01"
+    - id: P2
+      clientId: C1
+      basePlanId: P1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      effectiveDate: "2025-07-01"
+    - id: P3
+      clientId: C3
+      administratorId: C1
+      basePlanId: P1
+      planName: Value EPO
+      planType: epo
+      effectiveDate: "2026-07-01"
+    - id: P4
+      clientId: C2
+      administratorId: C1
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+    - id: P5
+      clientId: C9
+      administratorId: C9
+      basePlanId: P9
+      planName: Lost Plan
+      planType: ppo
+      genericRxCopay: 5
+    - { id: P6, planName: Loose Plan, planType: ppo, genericRxCopay: 5 }
+
+cases:
+  - name: a parameter as the whole value
+    dataset: &by-type
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { required: true, description: Which kind of plan } }
+      filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { ids: [P3], parameters: { type: epo } }
+
+  - name: a required value that isn't given
+    dataset: *by-type
+    expect: { error: parameter, mentions: [plans, type, planType] }
+
+  - name: null counts as missing
+    dataset: *by-type
+    parameters: { type: null }
+    expect: { error: parameter, mentions: [plans, type, planType] }
+
+  - name: blank text counts as missing
+    dataset: *by-type
+    parameters: { type: " " }
+    expect: { error: parameter, mentions: [plans, type, planType] }
+
+  - name: a value that isn't one of the options
+    dataset: *by-type
+    parameters: { type: hmo }
+    expect: { error: parameter, mentions: [plans, type, planType, hmo] }
+
+  - name: a list where one value is needed
+    dataset: *by-type
+    parameters: { type: [epo] }
+    expect: { error: parameter, mentions: [plans, type, planType] }
+
+  - name: a parameter the dataset doesn't declare
+    dataset: *by-type
+    parameters: { type: epo, kind: epo }
+    expect: { error: parameter, mentions: [plans, kind] }
+
+  - name: a default
+    dataset: &with-default
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { required: false, default: hdhp } }
+      filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+      fields: [planName]
+    expect: { ids: [P2, P4], parameters: { type: hdhp } }
+
+  - name: a given value wins over the default
+    dataset: *with-default
+    parameters: { type: epo }
+    expect: { ids: [P3], parameters: { type: epo } }
+
+  - name: a blank value falls back to the default
+    dataset: *with-default
+    parameters: { type: "" }
+    expect: { ids: [P2, P4], parameters: { type: hdhp } }
+
+  - name: a parameter as a list
+    dataset: &by-types
+      name: plans
+      entity: BenefitPlan
+      parameters: { types: {} }
+      filter: { conditions: [{ field: planType, operator: in, value: { param: types } }] }
+      fields: [planName]
+    parameters: { types: [epo, hdhp] }
+    expect: { ids: [P2, P3, P4], parameters: { types: [epo, hdhp] } }
+
+  - name: one value where a list is needed
+    dataset: *by-types
+    parameters: { types: epo }
+    expect: { error: parameter, mentions: [plans, types, planType, list] }
+
+  - name: a list with a value that isn't one of the options
+    dataset: *by-types
+    parameters: { types: [epo, hmo] }
+    expect: { error: parameter, mentions: [plans, types, planType, hmo] }
+
+  - name: a list with an empty value
+    dataset: *by-types
+    parameters: { types: [epo, null] }
+    expect: { error: parameter, mentions: [plans, types, planType, empty] }
+
+  - name: an empty list counts as missing
+    dataset: *by-types
+    parameters: { types: [] }
+    expect: { error: parameter, mentions: [plans, types, planType] }
+
+  - name: an empty list never switches a notIn off
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { types: {} }
+      filter: { conditions: [{ field: planType, operator: notIn, value: { param: types } }] }
+      fields: [planName]
+    parameters: { types: [] }
+    expect: { error: parameter, mentions: [plans, types, planType] }
+
+  - name: parameters inside a list
+    dataset: &between
+      name: plans
+      entity: BenefitPlan
+      parameters: { from: {}, to: { required: false, default: 14 } }
+      filter:
+        conditions:
+          - { field: genericRxCopay, operator: between, value: [{ param: from }, { param: to }] }
+      fields: [planName]
+    parameters: { from: 10 }
+    expect: { ids: [P1], parameters: { from: 10, to: 14 } }
+
+  - name: an end of a range that isn't given
+    dataset: *between
+    parameters: { to: 20 }
+    expect: { error: parameter, mentions: [plans, from, genericRxCopay] }
+
+  - name: a value of the wrong type
+    dataset: *between
+    parameters: { from: ten }
+    expect: { error: parameter, mentions: [plans, from, genericRxCopay, number] }
+
+  - name: true isn't a number
+    dataset: *between
+    parameters: { from: true }
+    expect: { error: parameter, mentions: [plans, from, genericRxCopay, number] }
+
+  - name: a parameter beside a fixed value
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: {} }
+      filter: { conditions: [{ field: planType, operator: in, value: [epo, { param: type }] }] }
+      fields: [planName]
+    parameters: { type: hdhp }
+    expect: { ids: [P2, P3, P4] }
+
+  - name: one parameter for two fields of the same type
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { client: {} }
+      filter:
+        operator: or
+        conditions:
+          - { field: clientId, operator: eq, value: { param: client } }
+          - { field: administratorId, operator: eq, value: { param: client } }
+      fields: [planName]
+    parameters: { client: C1 }
+    expect: { ids: [P1, P2, P3, P4] }
+
+  - name: a date that doesn't exist
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { from: {} }
+      filter: { conditions: [{ field: effectiveDate, operator: gte, value: { param: from } }] }
+      fields: [planName]
+    parameters: { from: "2026-02-30" }
+    expect: { error: parameter, mentions: [plans, from, effectiveDate, date] }
+
+  # Declarations
+
+  - name: a parameter that isn't required needs a default
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { required: false } }
+      filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, type, default] }
+
+  - name: a default can't be empty
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { default: "" } }
+      filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, type, default] }
+
+  - name: a default is checked against the field
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { default: hmo } }
+      filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, type, planType, hmo] }
+
+  - name: a declared parameter must be used
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: {} }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, type] }
+
+  - name: a used parameter must be declared
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, planType, type] }
+
+  - name: a parameter compared with fields of different types
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { value: {} }
+      filter:
+        conditions:
+          - { field: planName, operator: eq, value: { param: value } }
+          - { field: planType, operator: eq, value: { param: value } }
+      fields: [planName]
+    parameters: { value: epo }
+    expect: { error: definition, mentions: [plans, value, planName, planType, types] }
+
+  - name: a parameter used as one value and as a list
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: {} }
+      filter:
+        conditions:
+          - { field: planType, operator: eq, value: { param: type } }
+          - { field: planType, operator: in, value: { param: type } }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, type, planType, list] }
+
+  - name: a parameter key the format doesn't know
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { type: text } }
+      filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, type] }
+
+  # Saved filters
+
+  - name: a saved filter as the whole filter
+    filters:
+      - &high-deductible
+        name: high-deductible
+        entity: BenefitPlan
+        description: Plans with a high deductible.
+        conditions: [{ field: planType, operator: eq, value: hdhp }]
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { use: high-deductible }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: a saved filter as one item of a group, with its parameter
+    filters:
+      - &client-pbm
+        name: client-pbm
+        entity: BenefitPlan
+        parameters: { pbm: {} }
+        conditions: [{ field: clientId.pbm, operator: eq, value: { param: pbm } }]
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        conditions:
+          - { use: client-pbm }
+          - { field: planType, operator: eq, value: hdhp }
+      fields: [planName]
+    parameters: { pbm: A }
+    expect: { ids: [P2], parameters: { pbm: A } }
+
+  - name: a saved or keeps its meaning inside an and
+    filters:
+      - name: epo-or-cheap
+        entity: BenefitPlan
+        operator: or
+        conditions:
+          - { field: planType, operator: eq, value: epo }
+          - { field: genericRxCopay, operator: lte, value: 10 }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        conditions:
+          - { field: clientId, operator: isNotNull }
+          - { use: epo-or-cheap }
+      fields: [planName]
+    expect: { ids: [P1, P3, P5] }
+
+  - name: a saved filter's parameter is still required
+    filters: [*client-pbm]
+    dataset: &uses-client-pbm
+      name: plans
+      entity: BenefitPlan
+      filter: { use: client-pbm }
+      fields: [planName]
+    expect: { error: parameter, mentions: [plans, pbm, clientId.pbm] }
+
+  - name: the same parameter declared the same way twice
+    filters: [*client-pbm]
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { pbm: { required: true } }
+      filter: { conditions: [{ use: client-pbm }] }
+      fields: [planName]
+    parameters: { pbm: B }
+    expect: { ids: [P4] }
+
+  - name: the same parameter declared in two ways
+    filters: [*client-pbm]
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { pbm: { default: A } }
+      filter: { use: client-pbm }
+      fields: [planName]
+    parameters: { pbm: B }
+    expect: { error: definition, mentions: [plans, pbm, client-pbm] }
+
+  - name: a saved filter in an include
+    filters: [*high-deductible]
+    dataset:
+      name: clients
+      entity: Client
+      filter: { conditions: [{ field: id, operator: eq, value: C1 }] }
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: clientId
+          filter: { use: high-deductible }
+          fields: [planName]
+    expect:
+      rows:
+        - id: C1
+          values: { legalName: Acme Corp }
+          children: { BenefitPlan: [{ id: P2, values: { planName: Saver HDHP } }] }
+
+  - name: a saved filter that isn't there
+    dataset: *uses-client-pbm
+    parameters: { pbm: A }
+    expect: { error: definition, mentions: [plans, client-pbm] }
+
+  - name: a saved filter for another entity
+    filters:
+      - name: client-pbm
+        entity: Client
+        conditions: [{ field: pbm, operator: eq, value: A }]
+    dataset: *uses-client-pbm
+    expect: { error: definition, mentions: [plans, client-pbm, Client, BenefitPlan] }
+
+  - name: a saved filter can't use another one
+    filters:
+      - *client-pbm
+      - name: wrapper
+        entity: BenefitPlan
+        conditions: [{ use: client-pbm }]
+    dataset: { name: plans, entity: BenefitPlan, filter: { use: wrapper }, fields: [planName] }
+    parameters: { pbm: A }
+    expect: { error: definition, mentions: [wrapper, use] }
+
+  - name: a saved filter is checked against the model
+    filters:
+      - name: cheap
+        entity: BenefitPlan
+        conditions: [{ field: copay, operator: lt, value: 10 }]
+    dataset: { name: plans, entity: BenefitPlan, filter: { use: cheap }, fields: [planName] }
+    expect: { error: definition, mentions: [cheap, copay] }

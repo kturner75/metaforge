@@ -1,0 +1,1332 @@
+# Every operator on each field type, and the operators a type refuses.
+# See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: brandRxCoinsurance, type: percent }
+        - { name: memberCount, type: number }
+        - { name: notes, type: description }
+        - { name: effectiveDate, type: date }
+        - { name: lastReviewedAt, type: datetime }
+        - { name: active, type: checkbox }
+        - name: networks
+          type: multi_picklist
+          options:
+            - { value: national, label: National }
+            - { value: national-plus, label: National Plus }
+            - { value: regional, label: Regional }
+        - { name: office, type: address }
+        - { name: brochure, type: attachment }
+
+access: { BenefitPlan: "*" }
+
+# P3 holds nulls, blank text and an empty list; P5 leaves nearly everything out.
+records:
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      brandRxCoinsurance: 20
+      memberCount: 100
+      notes: "100% covered_in full"
+      effectiveDate: "2026-01-01"
+      lastReviewedAt: "2026-01-01T09:00:00"
+      active: 1
+      networks: '["national", "regional"]'
+      office: '{"city": "Omaha"}'
+      brochure: https://example.com/gold.pdf
+    - id: P2
+      clientId: C1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      brandRxCoinsurance: 20.5
+      memberCount: 50
+      notes: gold standard
+      effectiveDate: "2025-07-01"
+      lastReviewedAt: "2026-01-01T09:00:00-05:00"
+      active: 0
+      networks: '["regional"]'
+    - id: P3
+      clientId: C2
+      planName: Value EPO
+      planType: epo
+      genericRxCopay: null
+      brandRxCoinsurance: 0
+      memberCount: 0
+      notes: "  "
+      effectiveDate: null
+      lastReviewedAt: ""
+      active: null
+      networks: "[]"
+      office: ""
+    - id: P4
+      clientId: C2
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      brandRxCoinsurance: 30
+      memberCount: 2.5
+      notes: 'tier\1'
+      effectiveDate: "2026-12-31"
+      lastReviewedAt: "2026-01-01T14:00:00Z"
+      active: 1
+      networks: '["national-plus"]'
+    - id: P5
+      planName: Draft
+
+cases:
+  - name: "name eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: eq, value: "Gold PPO" }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "name eq is exact about case"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: eq, value: "gold ppo" }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "name neq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: neq, value: "Gold PPO" }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P4, P5] }
+
+  - name: "name in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: in, value: ["Gold PPO", "Draft", "None"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P5] }
+
+  - name: "name notIn"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: notIn, value: ["Gold PPO", "Draft"] }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P4] }
+
+  - name: "name contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: contains, value: "HDHP" }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "name contains is exact about case"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: contains, value: "hdhp" }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "name startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: startsWith, value: "Sa" }] }
+      fields: [planName]
+    expect: { ids: [P2] }
+
+  - name: "name startsWith is exact about case"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: startsWith, value: "sa" }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "name startsWith looks only at the start"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: startsWith, value: "HDHP" }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "description eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: eq, value: "gold standard" }] }
+      fields: [planName]
+    expect: { ids: [P2] }
+
+  - name: "description neq takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: neq, value: "gold standard" }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P4, P5] }
+
+  - name: "description in skips empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: in, value: ["gold standard"] }] }
+      fields: [planName]
+    expect: { ids: [P2] }
+
+  - name: "description notIn takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: notIn, value: ["gold standard"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P4, P5] }
+
+  - name: "description contains a percent sign"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: contains, value: "%" }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "description contains an underscore"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: contains, value: "_" }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "description contains a backslash"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: contains, value: "\\" }] }
+      fields: [planName]
+    expect: { ids: [P4] }
+
+  - name: "description startsWith a percent sign"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: startsWith, value: "%" }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "description startsWith an underscore"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: startsWith, value: "_old" }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "description isNull takes blank text"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P3, P5] }
+
+  - name: "description isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: notes, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "id eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: "P2" }] }
+      fields: [planName]
+    expect: { ids: [P2] }
+
+  - name: "id neq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: neq, value: "P2" }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P4, P5] }
+
+  - name: "id in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: in, value: ["P2", "P4", "P9"] }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "id notIn"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: notIn, value: ["P2", "P4"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P5] }
+
+  - name: "id contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: contains, value: "4" }] }
+      fields: [planName]
+    expect: { ids: [P4] }
+
+  - name: "id startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: startsWith, value: "P" }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P3, P4, P5] }
+
+  - name: "id isNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "picklist eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: "hdhp" }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "picklist neq takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: neq, value: "hdhp" }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P5] }
+
+  - name: "picklist in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: in, value: ["ppo", "epo"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P3] }
+
+  - name: "picklist notIn takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: notIn, value: ["ppo", "epo"] }] }
+      fields: [planName]
+    expect: { ids: [P2, P4, P5] }
+
+  - name: "picklist isNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P5] }
+
+  - name: "picklist isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P3, P4] }
+
+  - name: "relation eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: eq, value: "C1" }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: "relation neq takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: neq, value: "C1" }] }
+      fields: [planName]
+    expect: { ids: [P3, P4, P5] }
+
+  - name: "relation in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: in, value: ["C2", "C9"] }] }
+      fields: [planName]
+    expect: { ids: [P3, P4] }
+
+  - name: "relation notIn takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: notIn, value: ["C2"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P5] }
+
+  - name: "relation isNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P5] }
+
+  - name: "relation isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P3, P4] }
+
+  - name: "currency eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: eq, value: 15 }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "currency eq a decimal"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: eq, value: 15.0 }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "currency eq a number in text"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: eq, value: "15.00" }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "currency neq takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: neq, value: 15 }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P5] }
+
+  - name: "currency gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: gt, value: 10 }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "currency gte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: gte, value: 10 }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "currency lt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: lt, value: 15 }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "currency lte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: lte, value: 15 }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "currency between includes both ends"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: between, value: [10, 15] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "currency between"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: between, value: [9.99, 14.99] }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "currency between the wrong way round matches nothing"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: between, value: [15, 10] }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "currency in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: in, value: [10, "15.0"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "currency notIn takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: notIn, value: [15] }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P5] }
+
+  - name: "currency isNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P3, P5] }
+
+  - name: "currency isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "percent eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: eq, value: 20.5 }] }
+      fields: [planName]
+    expect: { ids: [P2] }
+
+  - name: "percent neq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: neq, value: 20.5 }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P4, P5] }
+
+  - name: "percent gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: gt, value: 20 }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "percent gte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: gte, value: 20.5 }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "percent lt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: lt, value: 20 }] }
+      fields: [planName]
+    expect: { ids: [P3] }
+
+  - name: "percent lte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: lte, value: 20 }] }
+      fields: [planName]
+    expect: { ids: [P1, P3] }
+
+  - name: "percent between"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: between, value: [20, 20.5] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: "percent in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: in, value: [0, 30] }] }
+      fields: [planName]
+    expect: { ids: [P3, P4] }
+
+  - name: "percent notIn"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: notIn, value: [0, 30] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P5] }
+
+  - name: "percent isNull: zero isn't empty"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P5] }
+
+  - name: "percent isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P3, P4] }
+
+  - name: "number eq zero skips empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: eq, value: 0 }] }
+      fields: [planName]
+    expect: { ids: [P3] }
+
+  - name: "number neq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: neq, value: 0 }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4, P5] }
+
+  - name: "number gt compares as a number, not as text"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: gt, value: 9 }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: "number gte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: gte, value: 50 }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: "number lt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: lt, value: 9 }] }
+      fields: [planName]
+    expect: { ids: [P3, P4] }
+
+  - name: "number lte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: lte, value: 2.5 }] }
+      fields: [planName]
+    expect: { ids: [P3, P4] }
+
+  - name: "number between"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: between, value: [2, 50] }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "number in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: in, value: [2.5, 100] }] }
+      fields: [planName]
+    expect: { ids: [P1, P4] }
+
+  - name: "number notIn"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: notIn, value: [2.5, 100] }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P5] }
+
+  - name: "number isNull: zero isn't empty"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P5] }
+
+  - name: "number isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P3, P4] }
+
+  - name: "date eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: eq, value: "2026-01-01" }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "date eq a date without quotes"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: eq, value: 2026-01-01 }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "date neq takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: neq, value: "2026-01-01" }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P4, P5] }
+
+  - name: "date gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: gt, value: "2026-01-01" }] }
+      fields: [planName]
+    expect: { ids: [P4] }
+
+  - name: "date gte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: gte, value: "2026-01-01" }] }
+      fields: [planName]
+    expect: { ids: [P1, P4] }
+
+  - name: "date lt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: lt, value: "2026-01-01" }] }
+      fields: [planName]
+    expect: { ids: [P2] }
+
+  - name: "date lte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: lte, value: "2026-01-01" }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: "date between includes both ends"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: between, value: ["2025-07-01", "2026-01-01"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: "date in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: in, value: ["2025-07-01", "2026-12-31"] }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "date notIn takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: notIn, value: ["2025-07-01", "2026-12-31"] }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P5] }
+
+  - name: "date isNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P3, P5] }
+
+  - name: "date isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "datetime eq compares moments across time zones"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: eq, value: "2026-01-01T14:00:00+00:00" }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "datetime without a time zone is UTC"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: eq, value: "2026-01-01T10:00:00+01:00" }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "datetime eq a value without a time zone or seconds"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: eq, value: "2026-01-01 14:00" }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "datetime neq takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: neq, value: "2026-01-01T14:00:00Z" }] }
+      fields: [planName]
+    expect: { ids: [P1, P3, P5] }
+
+  - name: "datetime gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: gt, value: "2026-01-01T09:00:00Z" }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "datetime gte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: gte, value: "2026-01-01T09:00:00Z" }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "datetime lt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: lt, value: "2026-01-01T14:00:00Z" }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "datetime lte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: lte, value: "2026-01-01T14:00:00Z" }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "datetime between"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: between, value: ["2026-01-01T09:00:01Z", "2026-01-01T14:00:00Z"] }] }
+      fields: [planName]
+    expect: { ids: [P2, P4] }
+
+  - name: "datetime in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: in, value: ["2026-01-01T09:00:00Z"] }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "datetime notIn takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: notIn, value: ["2026-01-01T09:00:00Z"] }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P4, P5] }
+
+  - name: "datetime isNull takes blank text"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P3, P5] }
+
+  - name: "datetime isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "checkbox eq true"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: eq, value: true }] }
+      fields: [planName]
+    expect: { ids: [P1, P4] }
+
+  - name: "checkbox eq false skips empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: eq, value: false }] }
+      fields: [planName]
+    expect: { ids: [P2] }
+
+  - name: "checkbox neq true takes empty values"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: neq, value: true }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P5] }
+
+  - name: "checkbox isNull: false isn't empty"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P3, P5] }
+
+  - name: "checkbox isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "multi_picklist contains an option"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: contains, value: "regional" }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: "multi_picklist contains matches whole options"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: contains, value: "national" }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "multi_picklist isNull takes an empty list"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P3, P5] }
+
+  - name: "multi_picklist isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: "address isNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: office, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P4, P5] }
+
+  - name: "address isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: office, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "attachment isNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brochure, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P2, P3, P4, P5] }
+
+  - name: "attachment isNotNull"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brochure, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1] }
+
+  - name: "an empty in list matches nothing"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: in, value: [] }] }
+      fields: [planName]
+    expect: { ids: [] }
+
+  - name: "an empty notIn list matches everything"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: notIn, value: [] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P3, P4, P5] }
+
+  # Operators a type doesn't have
+
+  - name: "planName refuses gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: gt, value: "A" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, gt] }
+
+  - name: "planName refuses gte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: gte, value: "A" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, gte] }
+
+  - name: "planName refuses lt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: lt, value: "A" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, lt] }
+
+  - name: "planName refuses lte"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: lte, value: "A" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, lte] }
+
+  - name: "planName refuses between"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: between, value: ["A", "B"] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, between] }
+
+  - name: "id refuses gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: gt, value: "P1" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, id, gt] }
+
+  - name: "genericRxCopay refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: contains, value: 1 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, genericRxCopay, contains] }
+
+  - name: "genericRxCopay refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: startsWith, value: 1 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, genericRxCopay, startsWith] }
+
+  - name: "brandRxCoinsurance refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brandRxCoinsurance, operator: contains, value: 1 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, brandRxCoinsurance, contains] }
+
+  - name: "memberCount refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: memberCount, operator: startsWith, value: 1 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, memberCount, startsWith] }
+
+  - name: "effectiveDate refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: contains, value: "2026" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, effectiveDate, contains] }
+
+  - name: "effectiveDate refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: startsWith, value: "2026" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, effectiveDate, startsWith] }
+
+  - name: "lastReviewedAt refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: contains, value: "2026" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, lastReviewedAt, contains] }
+
+  - name: "lastReviewedAt refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: startsWith, value: "2026" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, lastReviewedAt, startsWith] }
+
+  - name: "planType refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: contains, value: "ppo" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, contains] }
+
+  - name: "planType refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: startsWith, value: "ppo" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, startsWith] }
+
+  - name: "planType refuses gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: gt, value: "ppo" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, gt] }
+
+  - name: "planType refuses between"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: between, value: ["epo", "ppo"] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, between] }
+
+  - name: "clientId refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: contains, value: "C" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, clientId, contains] }
+
+  - name: "clientId refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: startsWith, value: "C" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, clientId, startsWith] }
+
+  - name: "clientId refuses lt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId, operator: lt, value: "C1" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, clientId, lt] }
+
+  - name: "active refuses in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: in, value: [true] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, active, in] }
+
+  - name: "active refuses notIn"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: notIn, value: [true] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, active, notIn] }
+
+  - name: "active refuses gt"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: gt, value: false }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, active, gt] }
+
+  - name: "active refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: contains, value: true }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, active, contains] }
+
+  - name: "networks refuses eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: eq, value: "national" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, networks, eq] }
+
+  - name: "networks refuses neq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: neq, value: "national" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, networks, neq] }
+
+  - name: "networks refuses in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: in, value: ["national"] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, networks, in] }
+
+  - name: "networks refuses notIn"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: notIn, value: ["national"] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, networks, notIn] }
+
+  - name: "networks refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: startsWith, value: "national" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, networks, startsWith] }
+
+  - name: "office refuses eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: office, operator: eq, value: "x" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, office, eq] }
+
+  - name: "office refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: office, operator: contains, value: "Omaha" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, office, contains] }
+
+  - name: "office refuses in"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: office, operator: in, value: ["x"] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, office, in] }
+
+  - name: "brochure refuses eq"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brochure, operator: eq, value: "x" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, brochure, eq] }
+
+  - name: "brochure refuses contains"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brochure, operator: contains, value: "pdf" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, brochure, contains] }
+
+  - name: "brochure refuses startsWith"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: brochure, operator: startsWith, value: "https" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, brochure, startsWith] }
+
+  - name: "planName refuses like"
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: like, value: "A" }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, like] }

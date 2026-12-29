@@ -141,6 +141,39 @@ class TestCoreWithoutServer:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip().endswith("ok")
 
+    def test_a_dataset_runs_without_server_packages(self) -> None:
+        cases = BACKEND / "tests" / "fixtures" / "datasets" / "worked_example.yaml"
+        result = _run_blocked(
+            f"""
+            from pathlib import Path
+            import yaml
+            from metaforge.datasets import DatasetLoader, ReadAccess, run_dataset
+            from metaforge.metadata.loader import MetadataLoader
+
+            shared = yaml.safe_load(Path({str(cases)!r}).read_text())
+            model = MetadataLoader.from_documents(shared["model"]["entities"])
+            loader = DatasetLoader.from_documents(
+                [{{"dataset": shared["cases"][0]["dataset"]}}], model=model
+            )
+            result = run_dataset(
+                loader.get_dataset("plans-needing-pharmacy-review"),
+                shared["records"],
+                model=model,
+                access=ReadAccess(shared["access"]),
+                parameters={{"pbm": "A"}},
+            )
+            names = {{row.values["planName"] for row in result.rows}}
+            assert names == {{"Saver HDHP", "Value EPO"}}, names
+            loaded = {{m.split(".")[0] for m in sys.modules}}
+            assert not loaded & set(BLOCKED), loaded & set(BLOCKED)
+            assert "metaforge.persistence" not in sys.modules
+            print("ok")
+            """,
+            SERVER_ONLY,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().endswith("ok")
+
     def test_server_modules_still_need_the_extra(self) -> None:
         result = _run_blocked("import metaforge.api.app", SERVER_ONLY)
         assert result.returncode != 0

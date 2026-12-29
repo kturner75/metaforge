@@ -2,12 +2,17 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from metaforge.auth.dependencies import require_authenticated
 from metaforge.auth.jwt_service import JWTService, InvalidTokenError, TokenExpiredError
 from metaforge.auth.password import PasswordService
+from metaforge.auth.password_reset import (
+    deliver_reset_token,
+    get_password_reset_sender,
+    reset_token_exposed,
+)
 from metaforge.auth.types import AuthenticatedUser, TenantInfo, TokenPair
 from metaforge.validation import UserContext
 
@@ -87,7 +92,7 @@ class ResetPasswordResponse(BaseModel):
     """Response body for password reset request."""
 
     message: str
-    reset_token: str  # In production, this would be emailed instead
+    reset_token: str | None = None  # Only with the development setting on
 
 
 class ResetPasswordConfirm(BaseModel):
@@ -516,18 +521,25 @@ def create_auth_router(
 
         return {"message": "Password changed successfully"}
 
-    @router.post("/reset-password/request", response_model=ResetPasswordResponse)
-    async def request_password_reset(request: ResetPasswordRequest) -> ResetPasswordResponse:
+    @router.post(
+        "/reset-password/request",
+        response_model=ResetPasswordResponse,
+        response_model_exclude_none=True,
+    )
+    async def request_password_reset(
+        request: ResetPasswordRequest, background_tasks: BackgroundTasks
+    ) -> ResetPasswordResponse:
         """Request a password reset token.
 
-        In production, this would send the token via email.
-        For development, the token is returned in the response.
+        The token goes to the sender the host app registered. The answer is the
+        same whether or not the email has an account, and holds the token only
+        when METAFORGE_DEV_EXPOSE_RESET_TOKEN is on.
 
         Args:
             request: Email address
 
         Returns:
-            Reset token (for dev) or success message
+            A fixed message
         """
         db = get_db()
         metadata_loader = get_metadata_loader()
@@ -548,22 +560,35 @@ def create_auth_router(
             limit=1,
         )
 
+        response = ResetPasswordResponse(
+            message="If an account exists with this email, a password reset will be sent to it."
+        )
+
         users = result.get("data", [])
         if not users:
-            # Don't reveal whether email exists - return same response
-            # In production, you'd still return success but not send email
-            raise HTTPException(404, "If an account exists with this email, a reset link will be sent")
+            return response
 
         user = users[0]
         user_id = user.get("id")
-
-        # Generate reset token
         reset_token = jwt_service.generate_reset_token(user_id)
 
-        return ResetPasswordResponse(
-            message="Password reset token generated. In production, this would be emailed.",
-            reset_token=reset_token,
-        )
+        # Read the sender and setting per request: this router is shared by every
+        # start of the app in one process, and the first start's handlers answer.
+        sender = get_password_reset_sender()
+        if sender:
+            background_tasks.add_task(
+                deliver_reset_token,
+                sender,
+                user_id,
+                user.get("email", ""),
+                user.get("name", ""),
+                reset_token,
+            )
+
+        if reset_token_exposed():
+            response.reset_token = reset_token
+
+        return response
 
     @router.post("/reset-password/confirm")
     async def confirm_password_reset(request: ResetPasswordConfirm) -> dict[str, str]:

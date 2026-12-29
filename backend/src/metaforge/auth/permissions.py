@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -151,19 +152,34 @@ def get_effective_tenant_filter(
     return {"tenantId": {"eq": user_context.tenant_id}}
 
 
+def _names_in(text: str) -> set[str]:
+    """The names a piece of metadata refers to, as a database compares them.
+
+    Case, quotes and a schema prefix don't matter: ``user``, ``"user"`` and
+    ``main.user`` can all be the same table, so each of them gives ``user``.
+    """
+    return set(re.findall(r"\w+", text.lower()))
+
+
 def secret_fields(entity_model: EntityModel) -> set[str]:
     """Names of the entity's fields that no role may see or set.
 
-    Case is ignored, because it is in the database: an entity called ``user``
-    is stored in the same table as ``User``. A secret counts even if the entity
-    doesn't declare it, because a record holds every column of its table.
+    Another entity can be stored in the same table under a different spelling of
+    its name, so any name that refers to the table counts, and likewise for a
+    column. A secret counts even if the entity doesn't declare it, because a
+    record holds every column of its table.
     """
-    names: set[str] = set()
-    for entity_name, secrets in SECRET_FIELDS.items():
-        if entity_name.lower() == entity_model.name.lower():
-            names |= secrets
-    lowered = {name.lower() for name in names}
-    return names | {f.name for f in entity_model.fields if f.name.lower() in lowered}
+    tables = _names_in(entity_model.name)
+    names = {
+        secret
+        for entity_name, secrets in SECRET_FIELDS.items()
+        if entity_name.lower() in tables
+        for secret in secrets
+    }
+    if not names:
+        return names
+    columns = {name.lower() for name in names}
+    return names | {f.name for f in entity_model.fields if columns & _names_in(f.name)}
 
 
 def without_secret_fields(data: dict, entity_model: EntityModel) -> dict:

@@ -86,20 +86,20 @@ class Caller:
             return self._api("GET", f"/api/entities/{entity}/{id}")
         return self.session._call("get_record", entity=entity, id=id)
 
-    def create(self, data: dict, token: str | None = None) -> dict:
+    def create(self, data: dict, token: str | None = None, entity: str = "User") -> dict:
         if self.is_api:
             body = {"data": data, "acknowledgeWarnings": token}
-            return self._api("POST", "/api/entities/User", body)
+            return self._api("POST", f"/api/entities/{entity}", body)
         return self.session._call(
-            "create_record", entity="User", data=data, acknowledge_token=token
+            "create_record", entity=entity, data=data, acknowledge_token=token
         )
 
-    def update(self, id: str, data: dict, token: str | None = None) -> dict:
+    def update(self, id: str, data: dict, token: str | None = None, entity: str = "User") -> dict:
         if self.is_api:
             body = {"data": data, "acknowledgeWarnings": token}
-            return self._api("PUT", f"/api/entities/User/{id}", body)
+            return self._api("PUT", f"/api/entities/{entity}/{id}", body)
         return self.session._call(
-            "update_record", entity="User", id=id, data=data, acknowledge_token=token
+            "update_record", entity=entity, id=id, data=data, acknowledge_token=token
         )
 
     def stored(self, id: str) -> dict:
@@ -160,8 +160,16 @@ def api(connected_api):
 
 @pytest.fixture
 def spellings(database) -> list[str]:
-    """The names that reach the hash's column. SQLite takes any case."""
-    return [FIELD, FIELD.lower()] if database == "sqlite" else [FIELD]
+    """The names that reach the hash's column. SQLite takes any case, and quotes."""
+    return [FIELD, FIELD.lower(), f'"{FIELD}"'] if database == "sqlite" else [FIELD]
+
+
+@pytest.fixture
+def same_table(database) -> list[str]:
+    """Other entity names that are stored in the same table as ``User``."""
+    if database == "sqlite":
+        return ["main.user", "main.[user]", 'main."user"', '"user"', "[user]", "`user`", "user"]
+    return ["user"]
 
 
 def assert_no_hash(reply: dict) -> None:
@@ -268,19 +276,56 @@ def test_a_relation_cannot_display_the_hash(caller, spellings, monkeypatch):
         caller.db.delete(membership, id)
 
 
-def test_another_entity_on_the_same_table_hides_the_hash(caller, spellings, monkeypatch):
-    """``user`` is stored in the same table as ``User``, whatever fields it declares."""
+def test_another_entity_on_the_same_table_hides_the_hash(
+    caller, same_table, spellings, monkeypatch
+):
+    """However the entity names the table, and whatever fields it declares."""
     user = caller.loader.get_entity("User")
     others = [f for f in user.fields if f.name != FIELD]
     hash_field = next(f for f in user.fields if f.name == FIELD)
-    for name in (*spellings, None):
-        extra = [replace(hash_field, name=name)] if name else []
-        twin = replace(user, name="user", fields=[*others, *extra])
-        monkeypatch.setitem(caller.loader.entities, "user", twin)
-        assert_no_hash(caller.get(caller.id, "user"))
-        assert_no_hash(caller.query("user"))
-        named = group("and", cond(name or FIELD, "eq", HASH))
-        assert "Unknown field" in caller.query("user", filter=named)["error"]
+    mine = group("and", cond("email", "eq", caller.email))
+    for entity in same_table:
+        for name in (*spellings, None):
+            extra = [replace(hash_field, name=name)] if name else []
+            twin = replace(user, name=entity, fields=[*others, *extra])
+            monkeypatch.setitem(caller.loader.entities, entity, twin)
+
+            record = caller.get(caller.id, entity)
+            assert record["data"]["email"] == caller.email
+            assert_no_hash(record)
+            rows = caller.query(entity, filter=mine)
+            assert [row["email"] for row in rows["data"]] == [caller.email]
+            assert_no_hash(rows)
+            assert caller.query(entity, filter=mine, fields=[name or FIELD])["data"] == [{}]
+
+            for place in PLACES:
+                tool, request = PLACES[place](name or FIELD)
+                reply = getattr(caller, tool)(entity, **request)
+                assert "Unknown field" in reply["error"], (entity, name, place)
+
+            forged = {FIELD: FORGED, name or FIELD: FORGED}
+            edited = caller.update(caller.id, {"name": "Bea", **forged}, entity=entity)
+            assert edited["data"]["name"] == "Bea"
+            assert_no_hash(edited)
+            assert caller.stored(caller.id)[FIELD] == HASH
+
+            id = uuid.uuid4().hex
+            row = {"id": id, "email": f"{id}-{caller.email}", "name": "Cy", "active": 1}
+            created = caller.create({**row, **forged}, entity=entity)
+            assert created["data"]["name"] == "Cy"
+            assert_no_hash(created)
+            assert caller.stored(id)[FIELD] is None
+
+
+def test_only_the_user_table_is_covered():
+    fields = [{"name": "id", "type": "id", "primaryKey": True}, {"name": FIELD}]
+    for name in ("User", "UserPreference", "Superuser", "user_note", "Contact"):
+        document = {"entity": name, "abbreviation": "OWN", "fields": fields}
+        entity = MetadataLoader.from_documents([document]).get_entity(name)
+        covered = name == "User"
+        assert unreadable_fields(entity, None) == ({FIELD} if covered else set())
+        kept = {} if covered else {FIELD: "x"}
+        assert apply_field_write_policy({FIELD: "x"}, entity, None) == kept
 
 
 # ---------------------------------------------------------------------------

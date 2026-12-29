@@ -8,6 +8,13 @@ from typing import Any
 from metaforge.metadata.loader import EntityModel, FieldDefinition
 from metaforge.core.types import get_storage_type
 from metaforge.persistence.cascade import chunks, plan_delete
+from metaforge.persistence.filters import (
+    build_where,
+    check_field,
+    check_measure,
+    check_query,
+    quote_identifier,
+)
 from metaforge.persistence.sequences import SequenceService
 from metaforge.metadata.status import rank_case
 
@@ -354,6 +361,7 @@ class SQLiteAdapter:
         if not self.conn:
             raise RuntimeError("Database not connected")
 
+        check_query(entity, fields, sort)
         table_name = self._table_name(entity.name)
 
         # SELECT clause
@@ -363,18 +371,7 @@ class SQLiteAdapter:
             select_fields = "*"
 
         # WHERE clause
-        where_clause = ""
-        where_values: list[Any] = []
-        if filter and "conditions" in filter:
-            conditions = []
-            for cond in filter["conditions"]:
-                sql_cond, vals = self._build_condition(cond)
-                if sql_cond:
-                    conditions.append(sql_cond)
-                    where_values.extend(vals)
-            if conditions:
-                op = filter.get("operator", "and").upper()
-                where_clause = f" WHERE {f' {op} '.join(conditions)}"
+        where_clause, where_values = build_where(entity, filter, str, "?")
 
         # ORDER BY clause
         order_clause = ""
@@ -457,11 +454,11 @@ class SQLiteAdapter:
             return {"data": [], "total": 0}
 
         table_name = self._table_name(entity.name)
-        entity_field_names = {f.name for f in entity.fields}
 
-        # Validate date_trunc levels
+        # Validate date_trunc fields and levels
         if date_trunc:
             for field, level in date_trunc.items():
+                check_field(entity, field, "dateTrunc")
                 if level not in self.DATE_TRUNC_FORMATS:
                     raise ValueError(
                         f"Unsupported dateTrunc level '{level}' for field '{field}'. "
@@ -471,8 +468,7 @@ class SQLiteAdapter:
         # Validate group_by fields exist in entity
         if group_by:
             for gf in group_by:
-                if gf not in entity_field_names:
-                    raise ValueError(f"Unknown field '{gf}' in groupBy")
+                check_field(entity, gf, "groupBy")
 
         # Build SELECT and GROUP BY parts, applying date truncation where needed
         select_parts: list[str] = []
@@ -490,38 +486,20 @@ class SQLiteAdapter:
                     group_parts.append(gf)
 
         for m in measures:
-            agg = m.get("aggregate", "").lower()
-            agg_field = m.get("field", "")
-            label = m.get("label") or f"{agg}_{agg_field}"
-
-            if agg not in self.ALLOWED_AGGREGATES:
-                raise ValueError(
-                    f"Unsupported aggregate function '{agg}'. "
-                    f"Allowed: {', '.join(sorted(self.ALLOWED_AGGREGATES))}"
-                )
+            agg, agg_field, label = check_measure(entity, m, self.ALLOWED_AGGREGATES)
+            alias = quote_identifier(label)
 
             if agg == "count" and agg_field == "*":
-                select_parts.append(f"COUNT(*) AS {label}")
+                select_parts.append(f"COUNT(*) AS {alias}")
             elif agg == "count":
-                select_parts.append(f"COUNT({agg_field}) AS {label}")
+                select_parts.append(f"COUNT({agg_field}) AS {alias}")
             else:
-                select_parts.append(f"{agg.upper()}({agg_field}) AS {label}")
+                select_parts.append(f"{agg.upper()}({agg_field}) AS {alias}")
 
         select_clause = ", ".join(select_parts)
 
-        # WHERE clause (reuse _build_condition)
-        where_clause = ""
-        where_values: list[Any] = []
-        if filter and "conditions" in filter:
-            conditions = []
-            for cond in filter["conditions"]:
-                sql_cond, vals = self._build_condition(cond)
-                if sql_cond:
-                    conditions.append(sql_cond)
-                    where_values.extend(vals)
-            if conditions:
-                op = filter.get("operator", "and").upper()
-                where_clause = f" WHERE {f' {op} '.join(conditions)}"
+        # WHERE clause
+        where_clause, where_values = build_where(entity, filter, str, "?")
 
         # GROUP BY clause
         group_clause = ""
@@ -538,43 +516,6 @@ class SQLiteAdapter:
         rows = [dict(row) for row in cursor.fetchall()]
 
         return {"data": rows, "total": len(rows)}
-
-    def _build_condition(self, cond: dict) -> tuple[str, list[Any]]:
-        """Build SQL condition from filter condition."""
-        field = cond["field"]
-        op = cond["operator"]
-        value = cond.get("value")
-
-        if op == "eq":
-            return f"{field} = ?", [value]
-        elif op == "neq":
-            return f"{field} != ?", [value]
-        elif op == "gt":
-            return f"{field} > ?", [value]
-        elif op == "gte":
-            return f"{field} >= ?", [value]
-        elif op == "lt":
-            return f"{field} < ?", [value]
-        elif op == "lte":
-            return f"{field} <= ?", [value]
-        elif op == "in":
-            placeholders = ", ".join(["?" for _ in value])
-            return f"{field} IN ({placeholders})", value
-        elif op == "notIn":
-            placeholders = ", ".join(["?" for _ in value])
-            return f"{field} NOT IN ({placeholders})", value
-        elif op == "contains":
-            return f"{field} LIKE ?", [f"%{value}%"]
-        elif op == "startsWith":
-            return f"{field} LIKE ?", [f"{value}%"]
-        elif op == "isNull":
-            return f"{field} IS NULL", []
-        elif op == "isNotNull":
-            return f"{field} IS NOT NULL", []
-        elif op == "between":
-            return f"{field} BETWEEN ? AND ?", [value[0], value[1]]
-
-        return "", []
 
     def drop_entity_table(self, entity_name: str) -> None:
         """Drop the table for an entity (used by the sandbox to discard draft data)."""

@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from metaforge.metadata.loader import EntityModel, MetadataLoader, is_tenant_filtered
+from metaforge.metadata.loader import EntityModel, MetadataLoader
 from metaforge.metadata.status import (
     primary_status_field,
     resolve_sort,
@@ -19,6 +19,7 @@ from metaforge.metadata.status import (
 )
 from metaforge.metadata.validator import validate_metadata_dir
 from metaforge.persistence import PersistenceAdapter, DatabaseConfig, create_adapter, DraftAdapter
+from metaforge.persistence.filters import InvalidQueryError, with_tenant_filter
 from metaforge.core.types import get_field_type
 from metaforge.validation import (
     Operation,
@@ -1161,36 +1162,24 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
     if not allowed:
         raise HTTPException(403, error_msg)
 
-    # Apply tenant filtering for tenant-scoped entities
-    effective_filter = query.filter
-    if is_tenant_filtered(entity_model) and user_context and user_context.tenant_id:
-        tenant_condition = {
-            "field": "tenantId",
-            "operator": "eq",
-            "value": user_context.tenant_id,
-        }
-        if effective_filter and "conditions" in effective_filter:
-            # Add tenant filter to existing conditions
-            effective_filter = {
-                "operator": "and",
-                "conditions": effective_filter["conditions"] + [tenant_condition],
-            }
-        else:
-            effective_filter = {"conditions": [tenant_condition]}
-
+    # Tenant-scoped entities are limited to the caller's tenant
+    tenant_id = user_context.tenant_id if user_context else None
     try:
         sort = resolve_sort(entity_model, query.sort)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
 
-    result = active_db.query(
-        entity_model,
-        fields=query.fields,
-        filter=effective_filter,
-        sort=sort,
-        limit=query.limit,
-        offset=query.offset,
-    )
+    try:
+        result = active_db.query(
+            entity_model,
+            fields=query.fields,
+            filter=with_tenant_filter(entity_model, tenant_id, query.filter),
+            sort=sort,
+            limit=query.limit,
+            offset=query.offset,
+        )
+    except InvalidQueryError as e:
+        raise HTTPException(400, str(e)) from e
 
     # Hydrate relation display values, then apply field read policy to each row
     result["data"] = active_db.hydrate_relations(
@@ -1246,28 +1235,14 @@ async def aggregate_entity(
     if not allowed:
         raise HTTPException(403, error_msg)
 
-    # Apply tenant filtering for tenant-scoped entities
-    effective_filter = request.filter
-    if is_tenant_filtered(entity_model) and user_context and user_context.tenant_id:
-        tenant_condition = {
-            "field": "tenantId",
-            "operator": "eq",
-            "value": user_context.tenant_id,
-        }
-        if effective_filter and "conditions" in effective_filter:
-            effective_filter = {
-                "operator": "and",
-                "conditions": effective_filter["conditions"] + [tenant_condition],
-            }
-        else:
-            effective_filter = {"conditions": [tenant_condition]}
-
+    # Tenant-scoped entities are limited to the caller's tenant
+    tenant_id = user_context.tenant_id if user_context else None
     try:
         result = active_db.aggregate(
             entity_model,
             group_by=request.groupBy,
             measures=request.measures,
-            filter=effective_filter,
+            filter=with_tenant_filter(entity_model, tenant_id, request.filter),
             date_trunc=request.dateTrunc,
         )
     except ValueError as e:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,11 @@ ROLE_HIERARCHY = {
 
 # Global entities that require admin role for write operations
 GLOBAL_ENTITIES = {"User", "Tenant", "TenantMembership"}
+
+# Fields nobody sees or sets through the API or the MCP tools, whatever their role
+# or the field policies in the metadata. The server itself still can: sign-in,
+# registration and password changes use the database adapter directly.
+SECRET_FIELDS = {"User": {"passwordHash"}}
 
 
 def _role_level(role: str | None) -> int:
@@ -146,6 +152,42 @@ def get_effective_tenant_filter(
     return {"tenantId": {"eq": user_context.tenant_id}}
 
 
+def _names_in(text: str) -> set[str]:
+    """The names a piece of metadata refers to, as a database compares them.
+
+    Case, quotes and a schema prefix don't matter: ``user``, ``"user"`` and
+    ``main.user`` can all be the same table, so each of them gives ``user``.
+    """
+    return set(re.findall(r"\w+", text.lower()))
+
+
+def secret_fields(entity_model: EntityModel) -> set[str]:
+    """Names of the entity's fields that no role may see or set.
+
+    Another entity can be stored in the same table under a different spelling of
+    its name, so any name that refers to the table counts, and likewise for a
+    column. A secret counts even if the entity doesn't declare it, because a
+    record holds every column of its table.
+    """
+    tables = _names_in(entity_model.name)
+    names = {
+        secret
+        for entity_name, secrets in SECRET_FIELDS.items()
+        if entity_name.lower() in tables
+        for secret in secrets
+    }
+    if not names:
+        return names
+    columns = {name.lower() for name in names}
+    return names | {f.name for f in entity_model.fields if columns & _names_in(f.name)}
+
+
+def without_secret_fields(data: dict, entity_model: EntityModel) -> dict:
+    """What a caller sent, less the fields no role may set."""
+    secrets = secret_fields(entity_model)
+    return {name: value for name, value in data.items() if name not in secrets}
+
+
 def get_field_access(
     field_def: "FieldDefinition",
     user_context: UserContext | None,
@@ -161,6 +203,9 @@ def get_field_access(
     Returns:
         {"read": bool, "write": bool}
     """
+    if entity_model and field_def.name in secret_fields(entity_model):
+        return {"read": False, "write": False}
+
     user_level = _user_role_level(user_context)
 
     # Look up field policy: entity-level policies take precedence over field-level
@@ -196,7 +241,8 @@ def unreadable_fields(entity_model: EntityModel, user_context: UserContext | Non
     if entity_model.permissions:  # entity-level policies win, as in get_field_access()
         policies.update(entity_model.permissions.field_policies)
     user_level = _user_role_level(user_context)
-    return {name for name, policy in policies.items() if user_level < _role_level(policy.read)}
+    hidden = {name for name, policy in policies.items() if user_level < _role_level(policy.read)}
+    return hidden | secret_fields(entity_model)
 
 
 def readable_entity(entity_model: EntityModel, user_context: UserContext | None) -> EntityModel:
@@ -258,7 +304,11 @@ def apply_field_read_policy(
     if metadata_loader is not None:
         for field in entity_model.fields:
             related = metadata_loader.get_entity(field.relation.entity) if field.relation else None
-            if related and field.relation.display_field in unreadable_fields(related, user_context):
+            if related is None:
+                continue
+            # Any case, as in the database; and nothing that isn't one of its fields
+            readable = {f.name.lower() for f in readable_entity(related, user_context).fields}
+            if field.relation.display_field.lower() not in readable:
                 result.pop(f"{field.name}_display", None)
 
     return result
@@ -369,6 +419,7 @@ def apply_field_write_policy(
     if entity_model is None:
         return data
 
+    data = without_secret_fields(data, entity_model)
     perms = entity_model.permissions
     if perms is None or not perms.field_policies:
         return data

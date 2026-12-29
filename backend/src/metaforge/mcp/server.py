@@ -11,13 +11,13 @@ from typing import Any
 from fastmcp import FastMCP
 
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
-from metaforge.metadata.loader import is_tenant_filtered
 from metaforge.metadata.status import (
     primary_status_field,
     resolve_sort,
     serialize_options,
     serialize_status,
 )
+from metaforge.persistence.filters import InvalidQueryError, with_tenant_filter
 from metaforge.validation import Operation
 from metaforge.views.types import (
     ConfigScope,
@@ -43,6 +43,7 @@ mcp = FastMCP(
         "{\"field\": \"status\", \"operator\": \"eq\", \"value\": \"active\"}]}\n"
         "Filter operators: eq, neq, gt, gte, lt, lte, in, notIn, contains, "
         "startsWith, isNull, isNotNull, between\n"
+        "A condition can also be a group of its own, with \"operator\" \"and\" or \"or\".\n"
         "Sort format: [{\"field\": \"name\", \"direction\": \"asc\"}]\n"
         "Measure format: [{\"field\": \"id\", \"aggregate\": \"count\"}]\n"
         "Aggregates: count, sum, avg, min, max"
@@ -106,21 +107,9 @@ def _serialize_field(field) -> dict[str, Any]:
 def _apply_tenant_filter(
     entity_model, user_context, filter: dict[str, Any] | None
 ) -> dict[str, Any] | None:
-    """Inject tenant filter for tenant-scoped entities."""
-    if not is_tenant_filtered(entity_model) or not user_context or not user_context.tenant_id:
-        return filter
-
-    tenant_condition = {
-        "field": "tenantId",
-        "operator": "eq",
-        "value": user_context.tenant_id,
-    }
-    if filter and "conditions" in filter:
-        return {
-            "operator": "and",
-            "conditions": filter["conditions"] + [tenant_condition],
-        }
-    return {"conditions": [tenant_condition]}
+    """Limit a filter to the MCP user's tenant, for tenant-scoped entities."""
+    tenant_id = user_context.tenant_id if user_context else None
+    return with_tenant_filter(entity_model, tenant_id, filter)
 
 
 # =============================================================================
@@ -207,7 +196,6 @@ def query_records(
         return {"error": f"Entity '{entity}' not found"}
 
     user_context = get_mcp_user_context()
-    effective_filter = _apply_tenant_filter(entity_model, user_context, filter)
 
     try:
         sort = resolve_sort(entity_model, sort)
@@ -215,14 +203,17 @@ def query_records(
         return {"error": str(e)}
 
     adapter = _resolve_adapter(svc, entity_model)
-    result = adapter.query(
-        entity_model,
-        fields=fields,
-        filter=effective_filter,
-        sort=sort,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        result = adapter.query(
+            entity_model,
+            fields=fields,
+            filter=_apply_tenant_filter(entity_model, user_context, filter),
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+    except InvalidQueryError as e:
+        return {"error": str(e)}
     result["data"] = adapter.hydrate_relations(
         result["data"], entity_model, svc.metadata_loader
     )
@@ -282,14 +273,13 @@ def aggregate_records(
         return {"error": f"Entity '{entity}' not found"}
 
     user_context = get_mcp_user_context()
-    effective_filter = _apply_tenant_filter(entity_model, user_context, filter)
 
     try:
         return _resolve_adapter(svc, entity_model).aggregate(
             entity_model,
             group_by=group_by,
             measures=measures,
-            filter=effective_filter,
+            filter=_apply_tenant_filter(entity_model, user_context, filter),
             date_trunc=date_trunc,
         )
     except ValueError as e:

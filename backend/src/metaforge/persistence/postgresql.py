@@ -34,6 +34,13 @@ from metaforge.core.types import get_storage_type
 from metaforge.metadata.loader import EntityModel
 from metaforge.metadata.status import rank_case
 from metaforge.persistence.cascade import chunks, plan_delete
+from metaforge.persistence.filters import (
+    build_where,
+    check_field,
+    check_measure,
+    check_query,
+    quote_identifier,
+)
 from metaforge.persistence.sequences import SequenceService
 
 
@@ -42,7 +49,7 @@ def _col(name: str) -> str:
 
     Example: _col("firstName") → '"firstName"'
     """
-    return f'"{name}"'
+    return quote_identifier(name)
 
 
 class PostgreSQLAdapter:
@@ -439,6 +446,7 @@ class PostgreSQLAdapter:
         if not self.conn:
             raise RuntimeError("Database not connected")
 
+        check_query(entity, fields, sort)
         table_name = self._table_name(entity.name)
 
         # SELECT clause — always use explicit aliases to preserve camelCase
@@ -450,18 +458,7 @@ class PostgreSQLAdapter:
             select_fields = self._select_cols(entity)
 
         # WHERE clause
-        where_clause = ""
-        where_values: list[Any] = []
-        if filter and "conditions" in filter:
-            conditions = []
-            for cond in filter["conditions"]:
-                sql_cond, vals = self._build_condition(cond)
-                if sql_cond:
-                    conditions.append(sql_cond)
-                    where_values.extend(vals)
-            if conditions:
-                op = filter.get("operator", "and").upper()
-                where_clause = f" WHERE {f' {op} '.join(conditions)}"
+        where_clause, where_values = build_where(entity, filter, _col, "%s")
 
         # ORDER BY clause
         order_clause = ""
@@ -546,15 +543,12 @@ class PostgreSQLAdapter:
         if not self.conn:
             raise RuntimeError("Database not connected")
 
-        if not measures:
-            return {"data": [], "total": 0}
-
         table_name = self._table_name(entity.name)
-        entity_field_names = {f.name for f in entity.fields}
 
-        # Validate date_trunc levels
+        # Validate date_trunc fields and levels
         if date_trunc:
             for field, level in date_trunc.items():
+                check_field(entity, field, "dateTrunc")
                 if level not in self.DATE_TRUNC_LEVELS:
                     raise ValueError(
                         f"Unsupported dateTrunc level '{level}' for field '{field}'. "
@@ -564,8 +558,13 @@ class PostgreSQLAdapter:
         # Validate group_by fields
         if group_by:
             for gf in group_by:
-                if gf not in entity_field_names:
-                    raise ValueError(f"Unknown field '{gf}' in groupBy")
+                check_field(entity, gf, "groupBy")
+
+        where_clause, where_values = build_where(entity, filter, _col, "%s")
+
+        # Only once everything the caller did supply has been checked
+        if not measures:
+            return {"data": [], "total": 0}
 
         # Build SELECT and GROUP BY parts, quoting column references
         select_parts: list[str] = []
@@ -600,40 +599,20 @@ class PostgreSQLAdapter:
                     group_parts.append(_col(gf))
 
         for m in measures:
-            agg = m.get("aggregate", "").lower()
-            agg_field = m.get("field", "")
-            label = m.get("label") or f"{agg}_{agg_field}"
-
-            if agg not in self.ALLOWED_AGGREGATES:
-                raise ValueError(
-                    f"Unsupported aggregate function '{agg}'. "
-                    f"Allowed: {', '.join(sorted(self.ALLOWED_AGGREGATES))}"
-                )
+            agg, agg_field, label = check_measure(entity, m, self.ALLOWED_AGGREGATES)
+            # A literal % is doubled: psycopg reads a single one as a placeholder
+            alias = _col(label).replace("%", "%%")
 
             if agg == "count" and agg_field == "*":
-                select_parts.append(f"COUNT(*) AS {_col(label)}")
+                select_parts.append(f"COUNT(*) AS {alias}")
             elif agg == "count":
-                select_parts.append(f"COUNT({_col(agg_field)}) AS {_col(label)}")
+                select_parts.append(f"COUNT({_col(agg_field)}) AS {alias}")
             else:
                 select_parts.append(
-                    f"{agg.upper()}({_col(agg_field)}) AS {_col(label)}"
+                    f"{agg.upper()}({_col(agg_field)}) AS {alias}"
                 )
 
         select_clause = ", ".join(select_parts)
-
-        # WHERE clause
-        where_clause = ""
-        where_values: list[Any] = []
-        if filter and "conditions" in filter:
-            conditions = []
-            for cond in filter["conditions"]:
-                sql_cond, vals = self._build_condition(cond)
-                if sql_cond:
-                    conditions.append(sql_cond)
-                    where_values.extend(vals)
-            if conditions:
-                op = filter.get("operator", "and").upper()
-                where_clause = f" WHERE {f' {op} '.join(conditions)}"
 
         # GROUP BY clause
         group_clause = f" GROUP BY {', '.join(group_parts)}" if group_parts else ""
@@ -649,51 +628,6 @@ class PostgreSQLAdapter:
         rows = [dict(row) for row in cursor.fetchall()]
 
         return {"data": rows, "total": len(rows)}
-
-    # ------------------------------------------------------------------
-    # Filter conditions
-    # ------------------------------------------------------------------
-
-    def _build_condition(self, cond: dict) -> tuple[str, list[Any]]:
-        """Build SQL condition from filter condition dict.
-
-        Column names are double-quoted to preserve camelCase and avoid
-        clashes with reserved words.
-        """
-        field = _col(cond["field"])
-        op = cond["operator"]
-        value = cond.get("value")
-
-        if op == "eq":
-            return f"{field} = %s", [value]
-        elif op == "neq":
-            return f"{field} != %s", [value]
-        elif op == "gt":
-            return f"{field} > %s", [value]
-        elif op == "gte":
-            return f"{field} >= %s", [value]
-        elif op == "lt":
-            return f"{field} < %s", [value]
-        elif op == "lte":
-            return f"{field} <= %s", [value]
-        elif op == "in":
-            placeholders = ", ".join(["%s" for _ in value])
-            return f"{field} IN ({placeholders})", value
-        elif op == "notIn":
-            placeholders = ", ".join(["%s" for _ in value])
-            return f"{field} NOT IN ({placeholders})", value
-        elif op == "contains":
-            return f"{field} LIKE %s", [f"%{value}%"]
-        elif op == "startsWith":
-            return f"{field} LIKE %s", [f"{value}%"]
-        elif op == "isNull":
-            return f"{field} IS NULL", []
-        elif op == "isNotNull":
-            return f"{field} IS NOT NULL", []
-        elif op == "between":
-            return f"{field} BETWEEN %s AND %s", [value[0], value[1]]
-
-        return "", []
 
     # ------------------------------------------------------------------
     # Relation hydration

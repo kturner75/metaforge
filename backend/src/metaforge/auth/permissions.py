@@ -6,6 +6,7 @@ import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from metaforge.metadata.loader import account_entity
 from metaforge.validation import UserContext
 from metaforge.validation.expressions.lexer import LexerError
 from metaforge.validation.expressions.parser import ASTNode, Identifier, ParseError, parse
@@ -23,8 +24,8 @@ ROLE_HIERARCHY = {
     "admin": 4,
 }
 
-# Global entities that require admin role for write operations
-GLOBAL_ENTITIES = {"User", "Tenant", "TenantMembership"}
+# The only fields a role below admin reads of these entities, whatever the metadata says
+READABLE_BELOW_ADMIN = {"User": {"id", "name"}, "TenantMembership": set()}
 
 # Fields nobody sees or sets through the API or the MCP tools, whatever their role
 # or the field policies in the metadata. The server itself still can: sign-in,
@@ -65,18 +66,34 @@ def can_access_entity(
     Returns:
         Tuple of (allowed, error_message). error_message is None if allowed.
     """
+    account = account_entity(entity_name)
+
     # When auth is not required and no user context, allow access to non-global entities
     if not user_context:
         if not auth_required:
             # Allow unauthenticated access when auth is not configured
-            if entity_scope != "global" and entity_name not in GLOBAL_ENTITIES:
+            if entity_scope != "global" and not account:
                 return True, None
         return False, "Authentication required"
 
     user_level = _user_role_level(user_context)
 
-    # Handle global entities (User, Tenant, TenantMembership)
-    if entity_scope == "global" or entity_name in GLOBAL_ENTITIES:
+    # Handle User, Tenant and TenantMembership: only within the active tenant
+    if account:
+        if not user_context.tenant_id:
+            return False, "No active tenant. Please select a tenant."
+        if entity_model and entity_model.primary_key != "id":
+            return False, f"{entity_name} needs 'id' as its primary key"  # it's how they link
+        if account == "Tenant" and operation == "create":
+            return False, "Tenants can't be created here"
+        if operation == "read" and account != "TenantMembership":
+            return True, None
+        if user_level < ROLE_HIERARCHY["admin"]:
+            return False, f"Admin role required to {operation} {entity_name}"
+        return True, None
+
+    # Handle other global entities
+    if entity_scope == "global":
         if operation == "read":
             return True, None
         else:
@@ -182,6 +199,13 @@ def secret_fields(entity_model: EntityModel) -> set[str]:
     return names | {f.name for f in entity_model.fields if columns & _names_in(f.name)}
 
 
+def _only_readable(entity_model: EntityModel, user_context: UserContext | None) -> set[str] | None:
+    """The only columns the user's role can read; None if the field policies decide."""
+    if _user_role_level(user_context) >= ROLE_HIERARCHY["admin"]:
+        return None
+    return READABLE_BELOW_ADMIN.get(account_entity(entity_model.name) or "")
+
+
 def without_secret_fields(data: dict, entity_model: EntityModel) -> dict:
     """What a caller sent, less the fields no role may set."""
     secrets = secret_fields(entity_model)
@@ -203,8 +227,12 @@ def get_field_access(
     Returns:
         {"read": bool, "write": bool}
     """
-    if entity_model and field_def.name in secret_fields(entity_model):
-        return {"read": False, "write": False}
+    if entity_model:
+        only = _only_readable(entity_model, user_context)
+        if field_def.name in secret_fields(entity_model) or (
+            only is not None and field_def.name not in only
+        ):
+            return {"read": False, "write": False}
 
     user_level = _user_role_level(user_context)
 
@@ -242,6 +270,9 @@ def unreadable_fields(entity_model: EntityModel, user_context: UserContext | Non
         policies.update(entity_model.permissions.field_policies)
     user_level = _user_role_level(user_context)
     hidden = {name for name, policy in policies.items() if user_level < _role_level(policy.read)}
+    only = _only_readable(entity_model, user_context)
+    if only is not None:
+        hidden |= {f.name for f in entity_model.fields if f.name not in only}
     return hidden | secret_fields(entity_model)
 
 
@@ -300,6 +331,9 @@ def apply_field_read_policy(
         result.pop(field_name, None)
         # Also strip any hydrated display value
         result.pop(f"{field_name}_display", None)
+    only = _only_readable(entity_model, user_context)
+    if only is not None:  # a record can hold columns the entity doesn't declare
+        result = {name: value for name, value in result.items() if name in only}
 
     if metadata_loader is not None:
         for field in entity_model.fields:

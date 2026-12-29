@@ -170,6 +170,20 @@ def is_tenant_filtered(entity: EntityModel) -> bool:
     return entity.scope == "tenant" and any(f.name == "tenantId" for f in entity.fields)
 
 
+# The entities that say who belongs to which tenant
+ACCOUNT_ENTITIES = ("User", "Tenant", "TenantMembership")
+
+
+def account_entity(entity_name: str) -> str | None:
+    """Which of ACCOUNT_ENTITIES an entity holds the records of; None for any other.
+
+    An entity can be stored in the same table under another spelling of its name
+    (``user``, ``"user"`` and ``main.user`` all can), so each spelling counts.
+    """
+    tables = {word.replace("_", "") for word in re.findall(r"\w+", entity_name.lower())}
+    return next((name for name in ACCOUNT_ENTITIES if name.lower() in tables), None)
+
+
 class MetadataLoader:
     """Loads entity and block definitions from YAML files or documents.
 

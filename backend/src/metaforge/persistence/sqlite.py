@@ -173,6 +173,17 @@ class SQLiteAdapter:
     # Transaction management for hook system
     # -----------------------------------------------------------------
 
+    def next_id(self, entity: EntityModel, tenant_id: str | None = None) -> str:
+        """Take the next id for an entity from its sequence. This commits."""
+        if not self._sequence_service:
+            raise RuntimeError("Database not connected")
+        return self._sequence_service.next_id(
+            entity_name=entity.name,
+            abbreviation=entity.abbreviation,
+            scope=entity.scope,
+            tenant_id=tenant_id,
+        )
+
     def create_no_commit(
         self,
         entity: EntityModel,

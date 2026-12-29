@@ -132,7 +132,7 @@ def connected_api(database):
 
 
 def _with_account(caller: Caller):
-    """Give the caller a user to work on, and clean up every user made for it."""
+    """Give the caller a user in their tenant, and clean up every user made for it."""
     caller.session.role = "admin"
     caller.mark = uuid.uuid4().hex
     caller.email = f"{caller.mark}@example.com"
@@ -140,10 +140,16 @@ def _with_account(caller: Caller):
     user = caller.loader.get_entity("User")
     row = {"id": caller.id, "email": caller.email, FIELD: HASH, "name": "Ann", "active": 1}
     caller.db.create(user, row)
+    membership = caller.loader.get_entity("TenantMembership")
+    link = {"userId": caller.id, "tenantId": caller.session.tenant, "role": "user"}
+    caller.db.create(membership, {"id": uuid.uuid4().hex, **link})
     try:
         yield caller
     finally:
         caller.db.rollback()
+        joined = {"conditions": [cond("tenantId", "eq", caller.session.tenant)]}
+        for row in caller.db.query(membership, filter=joined)["data"]:
+            caller.db.delete(membership, row["id"])
         mine = {"conditions": [cond("email", "contains", caller.mark)]}
         for row in caller.db.query(user, filter=mine)["data"]:
             caller.db.delete(user, row["id"])
@@ -187,17 +193,17 @@ def assert_no_hash(reply: dict) -> None:
 @pytest.mark.parametrize("role", ROLES)
 def test_no_role_reads_the_hash(caller, role):
     caller.session.role = role
-    mine = group("and", cond("email", "eq", caller.email))
+    mine = group("and", cond("id", "eq", caller.id))
 
     record = caller.get(caller.id)
-    assert record["data"]["email"] == caller.email
+    assert record["data"]["name"] == "Ann"
     assert_no_hash(record)
 
     rows = caller.query(filter=mine)
-    assert [row["email"] for row in rows["data"]] == [caller.email]
+    assert [row["name"] for row in rows["data"]] == ["Ann"]
     assert_no_hash(rows)
 
-    assert caller.query(filter=mine, fields=["email", FIELD])["data"] == [{"email": caller.email}]
+    assert caller.query(filter=mine, fields=["name", FIELD])["data"] == [{"name": "Ann"}]
     assert caller.query(filter=mine, fields=[FIELD])["data"] == [{}]
 
 
@@ -240,13 +246,18 @@ def test_no_user_gets_the_hash(caller):
         assert caller.http("GET", f"/api/entities/User/{caller.id}").status_code == 403
         assert caller.http("POST", "/api/query/User", {}).status_code == 403
         caller.session.role = "admin"
-    else:
-        caller.session.role = None
-    assert_no_hash(caller.get(caller.id))
-    assert_no_hash(caller.query())
+        assert_no_hash(caller.get(caller.id))
+        assert_no_hash(caller.query())
+        for place in PLACES:
+            tool, request = PLACES[place](FIELD)
+            assert f"'{FIELD}'" in getattr(caller, tool)(**request)["error"]
+        return
+    caller.session.role = None
+    refused = {"error": "Authentication required"}
+    assert caller.get(caller.id) == caller.query() == refused
     for place in PLACES:
         tool, request = PLACES[place](FIELD)
-        assert f"'{FIELD}'" in getattr(caller, tool)(**request)["error"]
+        assert getattr(caller, tool)(**request) == refused
 
 
 def test_metadata_cannot_open_the_hash_up(caller, monkeypatch):
@@ -288,7 +299,9 @@ def test_another_entity_on_the_same_table_hides_the_hash(
     for entity in same_table:
         for name in (*spellings, None):
             extra = [replace(hash_field, name=name)] if name else []
-            twin = replace(user, name=entity, fields=[*others, *extra])
+            # Its own prefix, as each name counts its ids from one
+            prefix = uuid.uuid4().hex[:8]
+            twin = replace(user, name=entity, abbreviation=prefix, fields=[*others, *extra])
             monkeypatch.setitem(caller.loader.entities, entity, twin)
 
             record = caller.get(caller.id, entity)
@@ -310,12 +323,11 @@ def test_another_entity_on_the_same_table_hides_the_hash(
             assert_no_hash(edited)
             assert caller.stored(caller.id)[FIELD] == HASH
 
-            id = uuid.uuid4().hex
-            row = {"id": id, "email": f"{id}-{caller.email}", "name": "Cy", "active": 1}
+            row = {"email": f"{prefix}-{caller.email}", "name": "Cy", "active": 1}
             created = caller.create({**row, **forged}, entity=entity)
             assert created["data"]["name"] == "Cy"
             assert_no_hash(created)
-            assert caller.stored(id)[FIELD] is None
+            assert caller.stored(created["data"]["id"])[FIELD] is None
 
 
 def test_only_the_user_table_is_covered():
@@ -346,12 +358,13 @@ def test_no_role_sets_the_hash_on_an_edit(caller):
 def test_no_role_sets_the_hash_on_a_new_user(caller):
     for role in ROLES:
         caller.session.role = role
-        id = uuid.uuid4().hex
-        row = {"id": id, "email": f"{role}-{caller.email}", "name": "Cy", "active": 1}
+        row = {"email": f"{role}-{caller.email}", "name": "Cy", "active": 1}
         reply = caller.create({**row, FIELD: FORGED})
         assert_no_hash(reply)
-        assert (caller.stored(id) or {}).get(FIELD) is None
-    assert reply["data"]["name"] == caller.stored(id)["name"] == "Cy"
+        mine = group("and", cond("email", "eq", row["email"]))
+        saved = caller.db.query(caller.loader.get_entity("User"), filter=mine)["data"]
+        assert all(user[FIELD] is None for user in saved)
+    assert reply["data"]["name"] == saved[0]["name"] == "Cy"
 
 
 class TestWarnings:
@@ -385,14 +398,13 @@ class TestWarnings:
             assert caller.stored(caller.id)[FIELD] == HASH
 
     def test_accepting_one_on_a_new_user_sets_no_hash(self, caller):
-        id = uuid.uuid4().hex
-        row = {"id": id, "email": f"new-{caller.email}", "name": "Cy", "active": 1}
+        row = {"email": f"new-{caller.email}", "name": "Cy", "active": 1}
         asked = caller.create({**row, FIELD: FORGED})
         assert_no_hash(asked)
         saved = caller.create({**asked["data"], FIELD: FORGED}, asked["acknowledgmentToken"])
         assert saved["data"]["name"] == "Cy"
         assert_no_hash(saved)
-        assert caller.stored(id)[FIELD] is None
+        assert caller.stored(saved["data"]["id"])[FIELD] is None
 
 
 # ---------------------------------------------------------------------------
@@ -469,4 +481,4 @@ def test_metadata_reports_the_hash_as_closed(api, role):
     fields = api._api("GET", "/api/metadata/User")["fields"]
     access = {f["name"]: f["access"] for f in fields}
     assert access[FIELD] == {"read": False, "write": False}
-    assert access["email"] == {"read": True, "write": True}
+    assert access["name"] == {"read": True, "write": True}

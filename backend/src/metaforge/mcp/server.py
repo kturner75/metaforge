@@ -10,8 +10,15 @@ from typing import Any
 
 from fastmcp import FastMCP
 
+from metaforge.auth.accounts import (
+    account_errors,
+    create_user_no_commit,
+    find_record,
+    shared_account_error,
+)
 from metaforge.auth.permissions import (
     apply_field_read_policy,
+    can_access_entity,
     hidden_content,
     readable_entity,
     readable_rows,
@@ -20,6 +27,7 @@ from metaforge.auth.permissions import (
     without_secret_fields,
 )
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
+from metaforge.metadata.loader import account_entity
 from metaforge.metadata.status import (
     primary_status_field,
     resolve_sort,
@@ -116,9 +124,23 @@ def _serialize_field(field) -> dict[str, Any]:
 def _apply_tenant_filter(
     entity_model, user_context, filter: dict[str, Any] | None
 ) -> dict[str, Any] | None:
-    """Limit a filter to the MCP user's tenant, for tenant-scoped entities."""
+    """Limit a filter to the MCP user's tenant, for tenant-scoped entities and accounts."""
     tenant_id = user_context.tenant_id if user_context else None
     return with_tenant_filter(entity_model, tenant_id, filter)
+
+
+def _account_refusal(entity_model, operation: str, user_context) -> str | None:
+    """Why the MCP user can't do this to a user, tenant or membership; None if they can."""
+    if not account_entity(entity_model.name):
+        return None
+    _, refusal = can_access_entity(
+        entity_model.name, entity_model.scope, operation, user_context, entity_model=entity_model
+    )
+    return refusal
+
+
+def _not_valid(errors) -> dict[str, Any]:
+    return {"valid": False, "errors": [e.to_dict() for e in errors], "warnings": []}
 
 
 # =============================================================================
@@ -205,6 +227,8 @@ def query_records(
         return {"error": f"Entity '{entity}' not found"}
 
     user_context = get_mcp_user_context()
+    if refusal := _account_refusal(entity_model, "read", user_context):
+        return {"error": refusal}
     # The caller can only name fields their role can read
     readable = readable_entity(entity_model, user_context)
 
@@ -243,13 +267,16 @@ def get_record(entity: str, id: str) -> dict[str, Any]:
     if not entity_model:
         return {"error": f"Entity '{entity}' not found"}
 
+    user_context = get_mcp_user_context()
+    if refusal := _account_refusal(entity_model, "read", user_context):
+        return {"error": refusal}
+
     adapter = _resolve_adapter(svc, entity_model)
-    record = adapter.get(entity_model, id)
+    record = find_record(adapter, entity_model, id, user_context)
     if not record:
         return {"error": f"Record '{id}' not found in {entity}"}
 
     # Tenant isolation check
-    user_context = get_mcp_user_context()
     if entity_model.scope == "tenant" and user_context and user_context.tenant_id:
         if record.get("tenantId") and record["tenantId"] != user_context.tenant_id:
             return {"error": f"Record '{id}' not found in {entity}"}
@@ -286,6 +313,8 @@ def aggregate_records(
         return {"error": f"Entity '{entity}' not found"}
 
     user_context = get_mcp_user_context()
+    if refusal := _account_refusal(entity_model, "read", user_context):
+        return {"error": refusal}
 
     try:
         return _resolve_adapter(svc, entity_model).aggregate(
@@ -364,7 +393,15 @@ async def create_record(
         return {"error": f"Entity '{entity}' not found"}
 
     user_context = get_mcp_user_context()
+    if refusal := _account_refusal(entity_model, "create", user_context):
+        return {"error": refusal}
     data = without_secret_fields(data, entity_model)
+
+    adapter = _resolve_adapter(svc, entity_model)
+    if errors := account_errors(
+        adapter, svc.metadata_loader, entity_model, data, Operation.CREATE, user_context
+    ):
+        return _not_valid(errors)
 
     # Validation pipeline (same as app.py create_entity)
     lf = _resolve_lifecycle(svc, entity_model)
@@ -429,7 +466,13 @@ async def create_record(
             }
 
     tenant_id = user_context.tenant_id if user_context else None
-    saved = _resolve_adapter(svc, entity_model).create(entity_model, result.record, tenant_id=tenant_id)
+    if account_entity(entity_model.name) == "User":  # a new person joins the admin's tenant
+        saved = create_user_no_commit(
+            adapter, svc.metadata_loader, entity_model, result.record, tenant_id
+        )
+        adapter.commit()
+    else:
+        saved = adapter.create(entity_model, result.record, tenant_id=tenant_id)
     return {"data": apply_field_read_policy(saved, entity_model, user_context)}
 
 
@@ -455,21 +498,32 @@ async def update_record(
     if not entity_model:
         return {"error": f"Entity '{entity}' not found"}
 
+    user_context = get_mcp_user_context()
+    if refusal := _account_refusal(entity_model, "update", user_context):
+        return {"error": refusal}
+
     adapter = _resolve_adapter(svc, entity_model)
-    original = adapter.get(entity_model, id)
+    original = find_record(adapter, entity_model, id, user_context)
     if not original:
         return {"error": f"Record '{id}' not found in {entity}"}
-
-    user_context = get_mcp_user_context()
 
     # Tenant isolation check
     if entity_model.scope == "tenant" and user_context and user_context.tenant_id:
         if original.get("tenantId") and original["tenantId"] != user_context.tenant_id:
             return {"error": f"Record '{id}' not found in {entity}"}
 
+    if refusal := shared_account_error(
+        adapter, svc.metadata_loader, entity_model, id, user_context
+    ):
+        return {"error": refusal}
+
     # Merge original with updates
     data = without_secret_fields(data, entity_model)
     merged_data = {**original, **data}
+    if errors := account_errors(
+        adapter, svc.metadata_loader, entity_model, merged_data, Operation.UPDATE, user_context
+    ):
+        return _not_valid(errors)
 
     lf = _resolve_lifecycle(svc, entity_model)
     validators = (
@@ -547,17 +601,24 @@ async def delete_record(entity: str, id: str) -> dict[str, Any]:
     if not entity_model:
         return {"error": f"Entity '{entity}' not found"}
 
+    user_context = get_mcp_user_context()
+    if refusal := _account_refusal(entity_model, "delete", user_context):
+        return {"error": refusal}
+
     adapter = _resolve_adapter(svc, entity_model)
-    record = adapter.get(entity_model, id)
+    record = find_record(adapter, entity_model, id, user_context)
     if not record:
         return {"error": f"Record '{id}' not found in {entity}"}
-
-    user_context = get_mcp_user_context()
 
     # Tenant isolation check
     if entity_model.scope == "tenant" and user_context and user_context.tenant_id:
         if record.get("tenantId") and record["tenantId"] != user_context.tenant_id:
             return {"error": f"Record '{id}' not found in {entity}"}
+
+    if refusal := shared_account_error(
+        adapter, svc.metadata_loader, entity_model, id, user_context
+    ):
+        return {"error": refusal}
 
     # Run delete validators
     lf = _resolve_lifecycle(svc, entity_model)

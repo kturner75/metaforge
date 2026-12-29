@@ -232,7 +232,8 @@ def create_auth_router(
         """Register a new user.
 
         If tenant_id is provided, requires admin authentication and adds user
-        to the specified tenant with the given role.
+        to that tenant with the given role. It has to be the tenant the admin is
+        signed in to; any other is not found, whether or not it exists.
 
         If no tenant_id is provided, creates a standalone user (self-registration).
 
@@ -261,6 +262,9 @@ def create_auth_router(
             user_role = user_context.roles[0] if user_context.roles else None
             if user_role != "admin":
                 raise HTTPException(403, "Admin role required to add users to tenants")
+
+            if request.tenant_id != user_context.tenant_id:
+                raise HTTPException(400, "Tenant not found")
 
             # Verify tenant exists
             tenant_entity = metadata_loader.get_entity("Tenant")

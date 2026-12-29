@@ -24,6 +24,7 @@ from metaforge.auth.permissions import (
     readable_rows,
     readable_selection,
     unreadable_fields,
+    without_primary_key,
     without_secret_fields,
 )
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
@@ -518,7 +519,7 @@ async def update_record(
         return {"error": refusal}
 
     # Merge original with updates
-    data = without_secret_fields(data, entity_model)
+    data = without_primary_key(without_secret_fields(data, entity_model), entity_model)
     merged_data = {**original, **data}
     if errors := account_errors(
         adapter, svc.metadata_loader, entity_model, merged_data, Operation.UPDATE, user_context

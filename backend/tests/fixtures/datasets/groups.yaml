@@ -1,0 +1,228 @@
+# "and" and "or" groups, nested groups and empty groups.
+# See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+        - { name: clientSince, type: date }
+        - { name: featuredPlanId, type: relation, relation: { entity: BenefitPlan } }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: administratorId, type: relation, relation: { entity: Client } }
+        - { name: basePlanId, type: relation, relation: { entity: BenefitPlan } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: effectiveDate, type: date }
+
+access: { BenefitPlan: "*", Client: "*" }
+
+# P5's client, administrator and base plan aren't in the records; P6 has none.
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, pbm: A, clientSince: "2020-01-01", featuredPlanId: P1 }
+    - { id: C2, legalName: Bolt LLC, pbm: B, clientSince: "2024-06-30", featuredPlanId: P4 }
+    - { id: C3, legalName: Crane Co, pbm: null, clientSince: null, featuredPlanId: P1 }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      administratorId: C3
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      effectiveDate: "2026-01-01"
+    - id: P2
+      clientId: C1
+      basePlanId: P1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      effectiveDate: "2025-07-01"
+    - id: P3
+      clientId: C3
+      administratorId: C1
+      basePlanId: P1
+      planName: Value EPO
+      planType: epo
+      effectiveDate: "2026-07-01"
+    - id: P4
+      clientId: C2
+      administratorId: C1
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+    - id: P5
+      clientId: C9
+      administratorId: C9
+      basePlanId: P9
+      planName: Lost Plan
+      planType: ppo
+      genericRxCopay: 5
+    - { id: P6, planName: Loose Plan, planType: ppo, genericRxCopay: 5 }
+
+cases:
+  - name: conditions join with and when the operator is left out
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        conditions:
+          - { field: planType, operator: eq, value: ppo }
+          - { field: genericRxCopay, operator: eq, value: 5 }
+      fields: [planName]
+    expect: { ids: [P5, P6] }
+
+  - name: or
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: or
+        conditions:
+          - { field: planType, operator: eq, value: epo }
+          - { field: genericRxCopay, operator: eq, value: 5 }
+      fields: [planName]
+    expect: { ids: [P3, P5, P6] }
+
+  - name: a group's operator can be in upper case, as in a query
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: OR
+        conditions:
+          - { field: planType, operator: eq, value: epo }
+          - { field: genericRxCopay, operator: eq, value: 5 }
+      fields: [planName]
+    expect: { ids: [P3, P5, P6] }
+
+  - name: an and of ors
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: and
+        conditions:
+          - operator: or
+            conditions:
+              - { field: planType, operator: eq, value: ppo }
+              - { field: planType, operator: eq, value: hdhp }
+          - operator: or
+            conditions:
+              - { field: genericRxCopay, operator: gte, value: 15 }
+              - { field: clientId, operator: isNull }
+      fields: [planName]
+    expect: { ids: [P2, P4, P6] }
+
+  - name: an or of ands, three groups deep
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: or
+        conditions:
+          - { field: id, operator: eq, value: P1 }
+          - operator: and
+            conditions:
+              - { field: planType, operator: eq, value: hdhp }
+              - operator: or
+                conditions:
+                  - { field: clientId, operator: eq, value: C2 }
+                  - { field: planName, operator: contains, value: Nothing }
+      fields: [planName]
+    expect: { ids: [P1, P4] }
+
+  - name: no filter selects every record
+    dataset: { name: plans, entity: BenefitPlan, fields: [planName] }
+    expect: { ids: [P1, P2, P3, P4, P5, P6] }
+
+  - name: an empty group is no condition
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { operator: or, conditions: [] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P3, P4, P5, P6] }
+
+  - name: an empty group inside an or doesn't let everything in
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: or
+        conditions:
+          - { field: planType, operator: eq, value: epo }
+          - { operator: and, conditions: [] }
+      fields: [planName]
+    expect: { ids: [P3] }
+
+  - name: a group of empty groups is no condition either
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: or
+        conditions:
+          - { field: planType, operator: eq, value: epo }
+          - operator: and
+            conditions: [{ operator: or, conditions: [] }]
+      fields: [planName]
+    expect: { ids: [P3] }
+
+  - name: an empty in list inside an or leaves the other condition
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: or
+        conditions:
+          - { field: planType, operator: in, value: [] }
+          - { field: planType, operator: eq, value: epo }
+      fields: [planName]
+    expect: { ids: [P3] }
+
+  - name: no records
+    records: { BenefitPlan: [] }
+    dataset: { name: plans, entity: BenefitPlan, fields: [planName] }
+    expect: { rows: [] }
+
+  - name: every field of the entity
+    dataset:
+      name: one-plan
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P4 }] }
+      fields: "*"
+    expect:
+      rows:
+        - id: P4
+          values:
+            id: P4
+            clientId: C2
+            administratorId: C1
+            basePlanId: null
+            planName: Basic HDHP
+            planType: hdhp
+            genericRxCopay: 15
+            effectiveDate: null
+
+  - name: the result carries the dataset's version
+    dataset:
+      name: plans
+      version: 3
+      description: Every plan.
+      entity: BenefitPlan
+      fields: [planName]
+    expect: { version: 3, parameters: {}, ids: [P1, P2, P3, P4, P5, P6] }

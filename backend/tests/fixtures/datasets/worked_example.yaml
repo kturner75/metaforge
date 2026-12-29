@@ -1,0 +1,148 @@
+# The worked example of MF-ADR-0022. See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: brandRxCoinsurance, type: percent }
+
+access: { BenefitPlan: "*", Client: "*" }
+
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, pbm: A }
+    - { id: C2, legalName: Bolt LLC, pbm: B }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      brandRxCoinsurance: 20
+    - id: P2
+      clientId: C1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      brandRxCoinsurance: 30
+    - id: P3
+      clientId: C1
+      planName: Value EPO
+      planType: epo
+      genericRxCopay: null
+      brandRxCoinsurance: 25
+    - id: P4
+      clientId: C2
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      brandRxCoinsurance: 30
+
+cases:
+  - name: plans needing a pharmacy review
+    dataset: &plans
+      name: plans-needing-pharmacy-review
+      entity: BenefitPlan
+      parameters:
+        pbm: { required: true }
+      filter:
+        operator: and
+        conditions:
+          - { field: clientId.pbm, operator: eq, value: { param: pbm } }
+          - operator: or
+            conditions:
+              - { field: planType, operator: eq, value: hdhp }
+              - { field: genericRxCopay, operator: isNull }
+      fields: [planName, planType, genericRxCopay, brandRxCoinsurance, clientId.legalName]
+    parameters: { pbm: A }
+    expect:
+      version: 1
+      parameters: { pbm: A }
+      rows:
+        - id: P2
+          values:
+            planName: Saver HDHP
+            planType: hdhp
+            genericRxCopay: 15
+            brandRxCoinsurance: 30
+            clientId.legalName: Acme Corp
+        - id: P3
+          values:
+            planName: Value EPO
+            planType: epo
+            genericRxCopay: null
+            brandRxCoinsurance: 25
+            clientId.legalName: Acme Corp
+
+  - name: the other pbm
+    dataset: *plans
+    parameters: { pbm: B }
+    expect: { ids: [P4] }
+
+  - name: a pbm nobody has
+    dataset: *plans
+    parameters: { pbm: a }
+    expect: { ids: [] }
+
+  - name: without the pbm it stops instead of returning every plan
+    dataset: *plans
+    expect: { error: parameter, mentions: [plans-needing-pharmacy-review, pbm, clientId.pbm] }
+
+  - name: a caller who can't read the client's pbm is refused
+    dataset: *plans
+    parameters: { pbm: A }
+    access: { BenefitPlan: "*", Client: [id, legalName] }
+    expect: { error: access, mentions: [plans-needing-pharmacy-review, clientId.pbm] }
+
+  - name: a caller who can't read the client's name gets the rest
+    dataset: *plans
+    parameters: { pbm: A }
+    access: { BenefitPlan: "*", Client: [pbm] }
+    expect:
+      leftOut: [{ entity: Client, field: legalName }]
+      rows:
+        - id: P2
+          values:
+            { planName: Saver HDHP, planType: hdhp, genericRxCopay: 15, brandRxCoinsurance: 30 }
+        - id: P3
+          values:
+            { planName: Value EPO, planType: epo, genericRxCopay: null, brandRxCoinsurance: 25 }
+
+  - name: a client's plans, through the only relation there is
+    dataset:
+      name: clients-with-plans
+      entity: Client
+      fields: [legalName]
+      include:
+        - { entity: BenefitPlan, fields: [planName] }
+    expect:
+      rows:
+        - id: C1
+          values: { legalName: Acme Corp }
+          children:
+            BenefitPlan:
+              - { id: P1, values: { planName: Gold PPO } }
+              - { id: P2, values: { planName: Saver HDHP } }
+              - { id: P3, values: { planName: Value EPO } }
+        - id: C2
+          values: { legalName: Bolt LLC }
+          children:
+            BenefitPlan:
+              - { id: P4, values: { planName: Basic HDHP } }

@@ -1,0 +1,268 @@
+# The caller's access: what is refused, and what is left out and reported.
+# See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+        - { name: clientSince, type: date }
+        - { name: featuredPlanId, type: relation, relation: { entity: BenefitPlan } }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: administratorId, type: relation, relation: { entity: Client } }
+        - { name: basePlanId, type: relation, relation: { entity: BenefitPlan } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: effectiveDate, type: date }
+
+access: { BenefitPlan: "*", Client: "*" }
+
+# P5's client, administrator and base plan aren't in the records; P6 has none.
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, pbm: A, clientSince: "2020-01-01", featuredPlanId: P1 }
+    - { id: C2, legalName: Bolt LLC, pbm: B, clientSince: "2024-06-30", featuredPlanId: P4 }
+    - { id: C3, legalName: Crane Co, pbm: null, clientSince: null, featuredPlanId: P1 }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      administratorId: C3
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      effectiveDate: "2026-01-01"
+    - id: P2
+      clientId: C1
+      basePlanId: P1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      effectiveDate: "2025-07-01"
+    - id: P3
+      clientId: C3
+      administratorId: C1
+      basePlanId: P1
+      planName: Value EPO
+      planType: epo
+      effectiveDate: "2026-07-01"
+    - id: P4
+      clientId: C2
+      administratorId: C1
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+    - id: P5
+      clientId: C9
+      administratorId: C9
+      basePlanId: P9
+      planName: Lost Plan
+      planType: ppo
+      genericRxCopay: 5
+    - { id: P6, planName: Loose Plan, planType: ppo, genericRxCopay: 5 }
+
+cases:
+  - name: an unreadable field is left out and reported
+    access: { BenefitPlan: [id, planName] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P1 }] }
+      fields: [planName, genericRxCopay]
+    expect:
+      rows: [{ id: P1, values: { planName: Gold PPO } }]
+      leftOut: [{ entity: BenefitPlan, field: genericRxCopay }]
+
+  - name: every field means every readable field
+    access: { BenefitPlan: [id, planName, planType] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P1 }] }
+      fields: "*"
+    expect:
+      rows: [{ id: P1, values: { id: P1, planName: Gold PPO, planType: ppo } }]
+      leftOut:
+        - { entity: BenefitPlan, field: clientId }
+        - { entity: BenefitPlan, field: administratorId }
+        - { entity: BenefitPlan, field: basePlanId }
+        - { entity: BenefitPlan, field: genericRxCopay }
+        - { entity: BenefitPlan, field: effectiveDate }
+
+  - name: a row has no id when the primary key is unreadable
+    access: { BenefitPlan: [planName, planType] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: epo }] }
+      fields: [planName]
+    expect:
+      rows: [{ id: null, values: { planName: Value EPO } }]
+      leftOut: [{ entity: BenefitPlan, field: id }]
+
+  - name: a filter on an unreadable field is refused
+    access: { BenefitPlan: [id, planName] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: gt, value: 5 }] }
+      fields: [planName]
+    expect: { error: access, mentions: [plans, genericRxCopay] }
+
+  - name: isNull on an unreadable field is refused too
+    access: { BenefitPlan: [id, planName] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: isNull }] }
+      fields: [planName]
+    expect: { error: access, mentions: [plans, genericRxCopay] }
+
+  - name: an unreadable field deep in the filter is refused
+    access: { BenefitPlan: [id, planName, planType] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: or
+        conditions:
+          - { field: planType, operator: eq, value: epo }
+          - conditions:
+              - { field: planName, operator: contains, value: P }
+              - { operator: or, conditions: [{ field: genericRxCopay, operator: gt, value: 5 }] }
+      fields: [planName]
+    expect: { error: access, mentions: [plans, genericRxCopay] }
+
+  - name: an unreadable field in a saved filter is refused
+    access: { BenefitPlan: [id, planName] }
+    filters:
+      - name: cheap
+        entity: BenefitPlan
+        conditions: [{ field: genericRxCopay, operator: lt, value: 10 }]
+    dataset: { name: plans, entity: BenefitPlan, filter: { use: cheap }, fields: [planName] }
+    expect: { error: access, mentions: [plans, genericRxCopay] }
+
+  - name: a path needs the parent's field
+    access: { BenefitPlan: "*", Client: [legalName] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P1 }] }
+      fields: [clientId.legalName, clientId.pbm]
+    expect:
+      rows: [{ id: P1, values: { clientId.legalName: Acme Corp } }]
+      leftOut: [{ entity: Client, field: pbm }]
+
+  - name: a path needs the relation field
+    access: { BenefitPlan: [id, planName], Client: "*" }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P1 }] }
+      fields: [planName, clientId.legalName]
+    expect:
+      rows: [{ id: P1, values: { planName: Gold PPO } }]
+      leftOut: [{ entity: BenefitPlan, field: clientId }]
+
+  - name: a path to an entity the caller can't read
+    access: { BenefitPlan: [id, planName] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P1 }] }
+      fields: [planName, clientId.legalName]
+    expect:
+      rows: [{ id: P1, values: { planName: Gold PPO } }]
+      leftOut: [{ entity: BenefitPlan, field: clientId }, { entity: Client, field: legalName }]
+
+  - name: a filter on a parent's unreadable field is refused
+    access: { BenefitPlan: "*", Client: [id, legalName] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: eq, value: A }] }
+      fields: [planName]
+    expect: { error: access, mentions: [plans, clientId.pbm] }
+
+  - name: a filter through an unreadable relation is refused
+    access: { BenefitPlan: [id, planName], Client: "*" }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: eq, value: A }] }
+      fields: [planName]
+    expect: { error: access, mentions: [plans, clientId.pbm] }
+
+  - name: the dataset's own entity must be readable
+    access: { Client: "*" }
+    dataset: { name: plans, entity: BenefitPlan, fields: [planName] }
+    expect: { error: access, mentions: [plans, BenefitPlan] }
+
+  - name: an entity without a readable field can't be read
+    access: { BenefitPlan: [], Client: "*" }
+    dataset: { name: plans, entity: BenefitPlan, fields: [planName] }
+    expect: { error: access, mentions: [plans, BenefitPlan] }
+
+  - name: an unreadable child type is left out and reported
+    access: { Client: "*" }
+    dataset: &one-client
+      name: clients
+      entity: Client
+      filter: { conditions: [{ field: id, operator: eq, value: C2 }] }
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: clientId
+          filter: { conditions: [{ field: planType, operator: eq, value: hdhp }] }
+          fields: [planName, genericRxCopay]
+    expect:
+      rows: [{ id: C2, values: { legalName: Bolt LLC } }]
+      leftOut: [{ entity: BenefitPlan, field: null }]
+
+  - name: a child's unreadable fields are left out and reported
+    access: { Client: "*", BenefitPlan: [clientId, planName, planType] }
+    dataset: *one-client
+    expect:
+      rows:
+        - id: C2
+          values: { legalName: Bolt LLC }
+          children: { BenefitPlan: [{ id: null, values: { planName: Basic HDHP } }] }
+      leftOut:
+        - { entity: BenefitPlan, field: id }
+        - { entity: BenefitPlan, field: genericRxCopay }
+
+  - name: an include through an unreadable link is refused
+    access: { Client: "*", BenefitPlan: [id, planName, planType, genericRxCopay] }
+    dataset: *one-client
+    expect: { error: access, mentions: [clients, BenefitPlan, clientId] }
+
+  - name: a child filter on an unreadable field is refused
+    access: { Client: "*", BenefitPlan: [id, clientId, planName, genericRxCopay] }
+    dataset: *one-client
+    expect: { error: access, mentions: [clients, BenefitPlan, planType] }
+
+  - name: a parameter is still needed when its child type is left out
+    access: { Client: "*" }
+    dataset:
+      name: clients
+      entity: Client
+      parameters: { type: {} }
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: clientId
+          filter: { conditions: [{ field: planType, operator: eq, value: { param: type } }] }
+          fields: [planName]
+    expect: { error: parameter, mentions: [clients, type, planType] }

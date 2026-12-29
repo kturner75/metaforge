@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12",
+  "$id": "https://metaforge.dev/schemas/dataset.schema.json",
+  "title": "MetaForge Dataset",
+  "description": "Schema for metadata/datasets/*.yaml files (MF-052). A dataset names an entity, which of its records to select and which fields to return.",
+  "$ref": "#/$defs/datasetFile",
+  "$defs": {
+    "datasetFile": {
+      "type": "object",
+      "required": ["dataset"],
+      "additionalProperties": false,
+      "properties": {
+        "dataset": { "$ref": "#/$defs/dataset" }
+      }
+    },
+
+    "dataset": {
+      "type": "object",
+      "required": ["name", "entity", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Unique dataset name"
+        },
+        "entity": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The entity whose records the dataset selects"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "1 when left out. The result of a run carries it."
+        },
+        "description": { "type": "string" },
+        "parameters": {
+          "$ref": "https://metaforge.dev/schemas/filter.schema.json#/$defs/parameters"
+        },
+        "filter": { "$ref": "#/$defs/filter" },
+        "fields": { "$ref": "#/$defs/fields" },
+        "include": {
+          "type": "array",
+          "description": "Child record types to return with each selected record, each named once. One level only.",
+          "items": { "$ref": "#/$defs/include" }
+        }
+      }
+    },
+
+    "fields": {
+      "description": "The fields to return: a list of names, or \"*\" for every field of the entity itself, including ones added later. A parent's field is always named: <relation field>.<field of the parent>, e.g. clientId.legalName.",
+      "if": { "type": "string" },
+      "then": { "const": "*" },
+      "else": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": { "type": "string", "minLength": 1 }
+      }
+    },
+
+    "include": {
+      "type": "object",
+      "required": ["entity", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "entity": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The child entity"
+        },
+        "via": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The child's relation field that points at the dataset's entity. Needed when more than one does."
+        },
+        "filter": { "$ref": "#/$defs/filter" },
+        "fields": { "$ref": "#/$defs/fields" }
+      }
+    },
+
+    "filter": {
+      "type": "object",
+      "description": "Which records to select: a group of conditions, or { use: <saved filter> }. Left out, or with no conditions, it selects every record.",
+      "if": { "required": ["use"] },
+      "then": { "$ref": "#/$defs/use" },
+      "else": { "$ref": "#/$defs/group" }
+    },
+
+    "use": {
+      "type": "object",
+      "required": ["use"],
+      "additionalProperties": false,
+      "properties": {
+        "use": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The name of a saved filter for the same entity. Its parameters become the dataset's."
+        }
+      }
+    },
+
+    "group": {
+      "type": "object",
+      "required": ["conditions"],
+      "additionalProperties": false,
+      "properties": {
+        "operator": {
+          "$ref": "https://metaforge.dev/schemas/filter.schema.json#/$defs/groupOperator"
+        },
+        "conditions": {
+          "type": "array",
+          "description": "Conditions, nested groups and saved filters. An empty list means no condition.",
+          "items": {
+            "type": "object",
+            "if": { "required": ["conditions"] },
+            "then": { "$ref": "#/$defs/group" },
+            "else": {
+              "if": { "required": ["use"] },
+              "then": { "$ref": "#/$defs/use" },
+              "else": {
+                "$ref": "https://metaforge.dev/schemas/filter.schema.json#/$defs/condition"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

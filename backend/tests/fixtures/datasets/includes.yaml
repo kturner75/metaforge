@@ -1,0 +1,322 @@
+# Included child records, one level down.
+# See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+        - { name: clientSince, type: date }
+        - { name: featuredPlanId, type: relation, relation: { entity: BenefitPlan } }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: administratorId, type: relation, relation: { entity: Client } }
+        - { name: basePlanId, type: relation, relation: { entity: BenefitPlan } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: effectiveDate, type: date }
+
+access: { BenefitPlan: "*", Client: "*" }
+
+# P5's client, administrator and base plan aren't in the records; P6 has none.
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, pbm: A, clientSince: "2020-01-01", featuredPlanId: P1 }
+    - { id: C2, legalName: Bolt LLC, pbm: B, clientSince: "2024-06-30", featuredPlanId: P4 }
+    - { id: C3, legalName: Crane Co, pbm: null, clientSince: null, featuredPlanId: P1 }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      administratorId: C3
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      effectiveDate: "2026-01-01"
+    - id: P2
+      clientId: C1
+      basePlanId: P1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      effectiveDate: "2025-07-01"
+    - id: P3
+      clientId: C3
+      administratorId: C1
+      basePlanId: P1
+      planName: Value EPO
+      planType: epo
+      effectiveDate: "2026-07-01"
+    - id: P4
+      clientId: C2
+      administratorId: C1
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+    - id: P5
+      clientId: C9
+      administratorId: C9
+      basePlanId: P9
+      planName: Lost Plan
+      planType: ppo
+      genericRxCopay: 5
+    - { id: P6, planName: Loose Plan, planType: ppo, genericRxCopay: 5 }
+
+cases:
+  - name: each client holds its own plans
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include:
+        - { entity: BenefitPlan, via: clientId, fields: [planName] }
+    expect:
+      rows:
+        - id: C1
+          values: { legalName: Acme Corp }
+          children:
+            BenefitPlan:
+              - { id: P1, values: { planName: Gold PPO } }
+              - { id: P2, values: { planName: Saver HDHP } }
+        - id: C2
+          values: { legalName: Bolt LLC }
+          children: { BenefitPlan: [{ id: P4, values: { planName: Basic HDHP } }] }
+        - id: C3
+          values: { legalName: Crane Co }
+          children: { BenefitPlan: [{ id: P3, values: { planName: Value EPO } }] }
+
+  - name: via picks the relation
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include:
+        - { entity: BenefitPlan, via: administratorId, fields: [planName] }
+    expect:
+      rows:
+        - id: C1
+          values: { legalName: Acme Corp }
+          children:
+            BenefitPlan:
+              - { id: P3, values: { planName: Value EPO } }
+              - { id: P4, values: { planName: Basic HDHP } }
+        - { id: C2, values: { legalName: Bolt LLC }, children: { BenefitPlan: [] } }
+        - id: C3
+          values: { legalName: Crane Co }
+          children: { BenefitPlan: [{ id: P1, values: { planName: Gold PPO } }] }
+
+  - name: the child's filter picks children, not parents
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: clientId
+          filter: { conditions: [{ field: planType, operator: eq, value: hdhp }] }
+          fields: [planName]
+    expect:
+      rows:
+        - id: C1
+          values: { legalName: Acme Corp }
+          children: { BenefitPlan: [{ id: P2, values: { planName: Saver HDHP } }] }
+        - id: C2
+          values: { legalName: Bolt LLC }
+          children: { BenefitPlan: [{ id: P4, values: { planName: Basic HDHP } }] }
+        - { id: C3, values: { legalName: Crane Co }, children: { BenefitPlan: [] } }
+
+  - name: children come only with the selected parents
+    dataset:
+      name: clients
+      entity: Client
+      filter: { conditions: [{ field: pbm, operator: eq, value: B }] }
+      fields: [legalName]
+      include:
+        - { entity: BenefitPlan, via: clientId, fields: [planName] }
+    expect:
+      rows:
+        - id: C2
+          values: { legalName: Bolt LLC }
+          children: { BenefitPlan: [{ id: P4, values: { planName: Basic HDHP } }] }
+
+  - name: a child's filter and fields can go one step up
+    dataset:
+      name: clients
+      entity: Client
+      filter: { conditions: [{ field: id, operator: in, value: [C2, C3] }] }
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: clientId
+          filter: { conditions: [{ field: administratorId.pbm, operator: eq, value: A }] }
+          fields: [planName, administratorId.legalName]
+    expect:
+      rows:
+        - id: C2
+          values: { legalName: Bolt LLC }
+          children:
+            BenefitPlan:
+              - id: P4
+                values: { planName: Basic HDHP, administratorId.legalName: Acme Corp }
+        - id: C3
+          values: { legalName: Crane Co }
+          children:
+            BenefitPlan:
+              - id: P3
+                values: { planName: Value EPO, administratorId.legalName: Acme Corp }
+
+  - name: two child types, one of them the entity itself
+    dataset:
+      name: plan-family
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: in, value: [P1, P2] }] }
+      fields: [planName]
+      include:
+        - { entity: BenefitPlan, fields: [planName] }
+        - { entity: Client, fields: [legalName] }
+    expect:
+      rows:
+        - id: P1
+          values: { planName: Gold PPO }
+          children:
+            BenefitPlan:
+              - { id: P2, values: { planName: Saver HDHP } }
+              - { id: P3, values: { planName: Value EPO } }
+            Client:
+              - { id: C1, values: { legalName: Acme Corp } }
+              - { id: C3, values: { legalName: Crane Co } }
+        - id: P2
+          values: { planName: Saver HDHP }
+          children: { BenefitPlan: [], Client: [] }
+
+  - name: every field of a child
+    dataset:
+      name: plan-clients
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P4 }] }
+      fields: [planName]
+      include: [{ entity: Client, fields: "*" }]
+    expect:
+      rows:
+        - id: P4
+          values: { planName: Basic HDHP }
+          children:
+            Client:
+              - id: C2
+                values:
+                  id: C2
+                  legalName: Bolt LLC
+                  pbm: B
+                  clientSince: "2024-06-30"
+                  featuredPlanId: P4
+
+  - name: one parameter for the parent and the child
+    dataset:
+      name: clients-since
+      entity: Client
+      parameters: { since: {} }
+      filter: { conditions: [{ field: clientSince, operator: gte, value: { param: since } }] }
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: administratorId
+          filter:
+            conditions: [{ field: effectiveDate, operator: gte, value: { param: since } }]
+          fields: [planName]
+    parameters: { since: "2020-01-01" }
+    expect:
+      rows:
+        - id: C1
+          values: { legalName: Acme Corp }
+          children: { BenefitPlan: [{ id: P3, values: { planName: Value EPO } }] }
+        - { id: C2, values: { legalName: Bolt LLC }, children: { BenefitPlan: [] } }
+
+  - name: via is needed when several relations fit
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include: [{ entity: BenefitPlan, fields: [planName] }]
+    expect:
+      { error: definition, mentions: [clients, BenefitPlan, clientId, administratorId, via] }
+
+  - name: via must be a field
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include: [{ entity: BenefitPlan, via: customerId, fields: [planName] }]
+    expect: { error: definition, mentions: [clients, BenefitPlan, customerId] }
+
+  - name: via must be a relation
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include: [{ entity: BenefitPlan, via: planName, fields: [planName] }]
+    expect: { error: definition, mentions: [clients, BenefitPlan, planName] }
+
+  - name: via must point at the dataset's entity
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include: [{ entity: BenefitPlan, via: basePlanId, fields: [planName] }]
+    expect: { error: definition, mentions: [clients, BenefitPlan, basePlanId] }
+
+  - name: a parent isn't a child
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include: [{ entity: Client, fields: [legalName] }]
+    expect: { error: definition, mentions: [clients, no relation to Client] }
+
+  - name: a child type is included once
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include:
+        - { entity: BenefitPlan, via: clientId, fields: [planName] }
+        - { entity: BenefitPlan, via: administratorId, fields: [planName] }
+    expect: { error: definition, mentions: [clients, BenefitPlan, more than once] }
+
+  - name: an include can't have its own include
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: clientId
+          fields: [planName]
+          include: [{ entity: BenefitPlan, fields: [planName] }]
+    expect: { error: definition, mentions: [clients, include] }
+
+  - name: a child type the model doesn't have
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include: [{ entity: Plan, fields: [planName] }]
+    expect: { error: definition, mentions: [clients, Plan] }
+
+  - name: a child field that doesn't exist
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include: [{ entity: BenefitPlan, via: clientId, fields: [legalName] }]
+    expect: { error: definition, mentions: [clients, BenefitPlan, legalName] }

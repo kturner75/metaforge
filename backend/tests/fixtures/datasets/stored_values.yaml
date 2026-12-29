@@ -1,0 +1,171 @@
+# Stored values that can't be read as their field's type stop the run.
+# Only values every database can hold; see README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: clientSince, type: date }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+        - { name: effectiveDate, type: date }
+        - { name: lastReviewedAt, type: datetime }
+        - { name: active, type: checkbox }
+        - name: networks
+          type: multi_picklist
+          options: [{ value: national, label: National }]
+
+access: { BenefitPlan: "*", Client: "*" }
+
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, clientSince: soon }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      planName: Gold PPO
+      planType: hmo
+      effectiveDate: next year
+      lastReviewedAt: "2026-01-01"
+      active: 2
+      networks: national
+    - { id: P2, planName: Saver HDHP, planType: hdhp }
+
+cases:
+  - name: a date
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: gt, value: "2026-01-01" }] }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, effectiveDate, P1] }
+
+  - name: a datetime without a time
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: lastReviewedAt, operator: neq, value: "2026-01-01T00:00" }] }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, lastReviewedAt, P1] }
+
+  - name: a checkbox
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: active, operator: eq, value: true }] }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, active, P1] }
+
+  - name: a multi_picklist
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: contains, value: national }] }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, networks, P1] }
+
+  - name: isNull reads the value too
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: isNull }] }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, effectiveDate, P1] }
+
+  - name: a parent's value names the parent's record
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.clientSince, operator: isNotNull }] }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, clientId.clientSince, C1] }
+
+  - name: a condition that is already settled doesn't hide it
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        operator: or
+        conditions:
+          - { field: planName, operator: isNotNull }
+          - { field: effectiveDate, operator: gt, value: "2026-01-01" }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, effectiveDate, P1] }
+
+  - name: an and that is already false doesn't hide it either
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        conditions:
+          - { field: planName, operator: isNull }
+          - { field: effectiveDate, operator: gt, value: "2026-01-01" }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, effectiveDate, P1] }
+
+  - name: a child of a selected parent
+    dataset: &clients
+      name: clients
+      entity: Client
+      filter: { conditions: [{ field: id, operator: eq, value: C1 }] }
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          filter: { conditions: [{ field: effectiveDate, operator: isNotNull }] }
+          fields: [planName]
+    expect: { error: record, mentions: [clients, effectiveDate, P1] }
+
+  - name: a child whose parent isn't selected is never read
+    dataset:
+      <<: *clients
+      filter: { conditions: [{ field: id, operator: eq, value: C2 }] }
+    records:
+      Client: [{ id: C1, legalName: Acme Corp }, { id: C2, legalName: Bolt LLC }]
+      BenefitPlan:
+        - { id: P1, clientId: C1, planName: Gold PPO, effectiveDate: next year }
+        - { id: P2, clientId: C2, planName: Saver HDHP, effectiveDate: "2026-01-01" }
+    expect:
+      rows:
+        - id: C2
+          values: { legalName: Bolt LLC }
+          children: { BenefitPlan: [{ id: P2, values: { planName: Saver HDHP } }] }
+
+  - name: a record that isn't named by an id the caller can't read
+    access: { BenefitPlan: [planName, effectiveDate] }
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: isNull }] }
+      fields: [planName]
+    expect: { error: record, mentions: [plans, effectiveDate, BenefitPlan] }
+
+  - name: a value no condition reads is returned as stored
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: eq, value: P1 }] }
+      fields: [effectiveDate, clientId.clientSince]
+    expect:
+      rows:
+        - { id: P1, values: { effectiveDate: next year, clientId.clientSince: soon } }
+
+  - name: an option the field no longer has is still text
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: neq, value: hdhp }] }
+      fields: [planType]
+    expect:
+      rows: [{ id: P1, values: { planType: hmo } }]

@@ -1,0 +1,209 @@
+# Paths one step up, from a relation field to a field of the parent.
+# See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+        - { name: clientSince, type: date }
+        - { name: featuredPlanId, type: relation, relation: { entity: BenefitPlan } }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: administratorId, type: relation, relation: { entity: Client } }
+        - { name: basePlanId, type: relation, relation: { entity: BenefitPlan } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: effectiveDate, type: date }
+
+access: { BenefitPlan: "*", Client: "*" }
+
+# P5's client, administrator and base plan aren't in the records; P6 has none.
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, pbm: A, clientSince: "2020-01-01", featuredPlanId: P1 }
+    - { id: C2, legalName: Bolt LLC, pbm: B, clientSince: "2024-06-30", featuredPlanId: P4 }
+    - { id: C3, legalName: Crane Co, pbm: null, clientSince: null, featuredPlanId: P1 }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      administratorId: C3
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      effectiveDate: "2026-01-01"
+    - id: P2
+      clientId: C1
+      basePlanId: P1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      effectiveDate: "2025-07-01"
+    - id: P3
+      clientId: C3
+      administratorId: C1
+      basePlanId: P1
+      planName: Value EPO
+      planType: epo
+      effectiveDate: "2026-07-01"
+    - id: P4
+      clientId: C2
+      administratorId: C1
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+    - id: P5
+      clientId: C9
+      administratorId: C9
+      basePlanId: P9
+      planName: Lost Plan
+      planType: ppo
+      genericRxCopay: 5
+    - { id: P6, planName: Loose Plan, planType: ppo, genericRxCopay: 5 }
+
+cases:
+  - name: eq
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: eq, value: A }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: neq takes an empty field, a parent that isn't there and no parent
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: neq, value: A }] }
+      fields: [planName]
+    expect: { ids: [P3, P4, P5, P6] }
+
+  - name: in
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: in, value: [A, B] }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: notIn takes empty values
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: notIn, value: [A] }] }
+      fields: [planName]
+    expect: { ids: [P3, P4, P5, P6] }
+
+  - name: isNull takes an empty field, a parent that isn't there and no parent
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P3, P5, P6] }
+
+  - name: isNotNull
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: isNotNull }] }
+      fields: [planName]
+    expect: { ids: [P1, P2, P4] }
+
+  - name: a parent's date
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.clientSince, operator: lt, value: "2021-01-01" }] }
+      fields: [planName]
+    expect: { ids: [P1, P2] }
+
+  - name: two relations to the same parent stay apart
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter:
+        conditions:
+          - { field: administratorId.pbm, operator: eq, value: A }
+          - { field: clientId.pbm, operator: neq, value: A }
+      fields: [clientId.legalName, administratorId.legalName]
+    expect:
+      rows:
+        - id: P3
+          values: { clientId.legalName: Crane Co, administratorId.legalName: Acme Corp }
+        - id: P4
+          values: { clientId.legalName: Bolt LLC, administratorId.legalName: Acme Corp }
+
+  - name: a relation to the same entity
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: basePlanId.planType, operator: eq, value: ppo }] }
+      fields: [basePlanId.planName]
+    expect:
+      rows:
+        - { id: P2, values: { basePlanId.planName: Gold PPO } }
+        - { id: P3, values: { basePlanId.planName: Gold PPO } }
+
+  - name: a parent that isn't there reads as empty, its link as stored
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: id, operator: in, value: [P5, P6] }] }
+      fields: [clientId, clientId.id, clientId.legalName]
+    expect:
+      rows:
+        - { id: P5, values: { clientId: C9, clientId.id: null, clientId.legalName: null } }
+        - { id: P6, values: { clientId: null, clientId.id: null, clientId.legalName: null } }
+
+  - name: no parent records at all
+    records:
+      Client: []
+      BenefitPlan: [{ id: P1, clientId: C1, planName: Gold PPO }]
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: clientId.pbm, operator: isNull }] }
+      fields: [clientId.legalName]
+    expect:
+      rows: [{ id: P1, values: { clientId.legalName: null } }]
+
+  - name: a path of two steps is refused in the filter
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: basePlanId.clientId.pbm, operator: eq, value: A }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, basePlanId.clientId.pbm, one step up] }
+
+  - name: a path of two steps is refused in the fields
+    dataset: { name: plans, entity: BenefitPlan, fields: [basePlanId.clientId.pbm] }
+    expect: { error: definition, mentions: [plans, basePlanId.clientId.pbm, one step up] }
+
+  - name: a path through a field that isn't a relation
+    dataset: { name: plans, entity: BenefitPlan, fields: [planName.pbm] }
+    expect: { error: definition, mentions: [plans, planName.pbm, relation] }
+
+  - name: a path to a field the parent doesn't have
+    dataset: { name: plans, entity: BenefitPlan, fields: [clientId.planName] }
+    expect: { error: definition, mentions: [plans, clientId.planName, Client] }
+
+  - name: a path through a field that doesn't exist
+    dataset: { name: plans, entity: BenefitPlan, fields: [customerId.pbm] }
+    expect: { error: definition, mentions: [plans, customerId.pbm, BenefitPlan] }
+
+  - name: a path without a field
+    dataset: { name: plans, entity: BenefitPlan, fields: [clientId.] }
+    expect: { error: definition, mentions: [plans, clientId.] }

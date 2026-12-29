@@ -1,0 +1,372 @@
+# Definitions and options the model doesn't know, refused rather than ignored.
+# See README.md for the format.
+
+model:
+  entities:
+    - entity: Client
+      abbreviation: CLI
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: legalName, type: name }
+        - { name: pbm, type: text }
+        - { name: clientSince, type: date }
+        - { name: featuredPlanId, type: relation, relation: { entity: BenefitPlan } }
+    - entity: BenefitPlan
+      abbreviation: BPL
+      fields:
+        - { name: id, type: id, primaryKey: true }
+        - { name: clientId, type: relation, relation: { entity: Client } }
+        - { name: administratorId, type: relation, relation: { entity: Client } }
+        - { name: basePlanId, type: relation, relation: { entity: BenefitPlan } }
+        - { name: planName, type: name }
+        - name: planType
+          type: picklist
+          options:
+            - { value: ppo, label: PPO }
+            - { value: hdhp, label: High deductible }
+            - { value: epo, label: EPO }
+        - { name: genericRxCopay, type: currency }
+        - { name: effectiveDate, type: date }
+
+access: { BenefitPlan: "*", Client: "*" }
+
+# P5's client, administrator and base plan aren't in the records; P6 has none.
+records:
+  Client:
+    - { id: C1, legalName: Acme Corp, pbm: A, clientSince: "2020-01-01", featuredPlanId: P1 }
+    - { id: C2, legalName: Bolt LLC, pbm: B, clientSince: "2024-06-30", featuredPlanId: P4 }
+    - { id: C3, legalName: Crane Co, pbm: null, clientSince: null, featuredPlanId: P1 }
+  BenefitPlan:
+    - id: P1
+      clientId: C1
+      administratorId: C3
+      planName: Gold PPO
+      planType: ppo
+      genericRxCopay: 10
+      effectiveDate: "2026-01-01"
+    - id: P2
+      clientId: C1
+      basePlanId: P1
+      planName: Saver HDHP
+      planType: hdhp
+      genericRxCopay: 15
+      effectiveDate: "2025-07-01"
+    - id: P3
+      clientId: C3
+      administratorId: C1
+      basePlanId: P1
+      planName: Value EPO
+      planType: epo
+      effectiveDate: "2026-07-01"
+    - id: P4
+      clientId: C2
+      administratorId: C1
+      planName: Basic HDHP
+      planType: hdhp
+      genericRxCopay: 15
+    - id: P5
+      clientId: C9
+      administratorId: C9
+      basePlanId: P9
+      planName: Lost Plan
+      planType: ppo
+      genericRxCopay: 5
+    - { id: P6, planName: Loose Plan, planType: ppo, genericRxCopay: 5 }
+
+cases:
+  - name: an entity the model doesn't have
+    dataset: { name: plans, entity: Plan, fields: [planName] }
+    expect: { error: definition, mentions: [plans, Plan] }
+
+  - name: fields left out
+    dataset: { name: plans, entity: BenefitPlan }
+    expect: { error: definition, mentions: [plans, fields] }
+
+  - name: no fields
+    dataset: { name: plans, entity: BenefitPlan, fields: [] }
+    expect: { error: definition, mentions: [plans, fields] }
+
+  - name: a field the entity doesn't have
+    dataset: { name: plans, entity: BenefitPlan, fields: [planName, copay] }
+    expect: { error: definition, mentions: [plans, copay] }
+
+  - name: a field with another case
+    dataset: { name: plans, entity: BenefitPlan, fields: [planname] }
+    expect: { error: definition, mentions: [plans, planname] }
+
+  - name: every field isn't one of a list
+    dataset: { name: plans, entity: BenefitPlan, fields: ["*", clientId.pbm] }
+    expect: { error: definition, mentions: [plans, "*"] }
+
+  - name: a filter on a field the entity doesn't have
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: copay, operator: gt, value: 5 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, copay] }
+
+  - name: a key the format doesn't know
+    dataset: { name: plans, entity: BenefitPlan, fields: [planName], filters: { conditions: [] } }
+    expect: { error: definition, mentions: [plans, filters] }
+
+  - name: a condition key the format doesn't know
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: epo, not: true }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, not] }
+
+  - name: a group operator the format doesn't know
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { operator: xor, conditions: [{ field: planType, operator: eq, value: epo }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, xor] }
+
+  - name: a condition where a group is needed
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { field: planType, operator: eq, value: epo }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, filter, conditions] }
+
+  - name: a condition without a value
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, value] }
+
+  - name: a null value
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: null }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, isNull] }
+
+  - name: a blank value
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: neq, value: " " }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, isNull] }
+
+  - name: an empty value in a list
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: in, value: [epo, ""] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, isNull] }
+
+  - name: isNull with a value
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: isNull, value: false }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, value] }
+
+  - name: a value that isn't one of the options
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: HDHP }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, HDHP] }
+
+  - name: a listed value that isn't one of the options
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: notIn, value: [epo, hmo] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, hmo] }
+
+  - name: text for a number
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: gt, value: $10 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, genericRxCopay, number] }
+
+  - name: true for a number
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: eq, value: true }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, genericRxCopay, number] }
+
+  - name: a number for text
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planName, operator: eq, value: 7 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planName, text] }
+
+  - name: a date that isn't one
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: effectiveDate, operator: gt, value: 01/02/2026 }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, effectiveDate, date] }
+
+  - name: one value for in
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: in, value: epo }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, list] }
+
+  - name: a list for eq
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: [epo] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType] }
+
+  - name: a list with a parameter for eq
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: {} }
+      filter: { conditions: [{ field: planType, operator: eq, value: [{ param: type }] }] }
+      fields: [planName]
+    parameters: { type: epo }
+    expect: { error: definition, mentions: [plans, planType] }
+
+  - name: between with one value
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: between, value: [5] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, genericRxCopay, two] }
+
+  - name: between with an open end
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: genericRxCopay, operator: between, value: [5, null] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, genericRxCopay, empty] }
+
+  - name: version zero
+    dataset: { name: plans, version: 0, entity: BenefitPlan, fields: [planName] }
+    expect: { error: definition, mentions: [plans, version] }
+
+  - name: a version that isn't a whole number
+    dataset: { name: plans, version: 1.5, entity: BenefitPlan, fields: [planName] }
+    expect: { error: definition, mentions: [plans, version] }
+
+  - name: a mistake in a child's filter
+    dataset:
+      name: clients
+      entity: Client
+      fields: [legalName]
+      include:
+        - entity: BenefitPlan
+          via: clientId
+          filter: { conditions: [{ field: planType, operator: gt, value: epo }] }
+          fields: [planName]
+    expect: { error: definition, mentions: [clients, planType, gt] }
+
+  # Without options, no value of a picklist is known
+
+  - name: a picklist with an empty option list
+    model: &no-options
+      entities:
+        - entity: BenefitPlan
+          abbreviation: BPL
+          fields:
+            - { name: id, type: id, primaryKey: true }
+            - { name: planName, type: name }
+            - { name: planType, type: picklist, options: [] }
+            - { name: networks, type: multi_picklist, options: [] }
+            - { name: tier, type: picklist }
+    records: &optionless
+      BenefitPlan: [{ id: P1, planName: Gold PPO, planType: ppo }, { id: P2, planName: Draft }]
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: eq, value: hdhp }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, planType, hdhp] }
+
+  - name: a picklist without an option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: tier, operator: notIn, value: [gold] }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, tier, gold] }
+
+  - name: a multi_picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: networks, operator: contains, value: national }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, networks, national] }
+
+  - name: a default for a picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: { default: hdhp } }
+      filter: { conditions: [{ field: planType, operator: neq, value: { param: type } }] }
+      fields: [planName]
+    expect: { error: definition, mentions: [plans, type, planType, hdhp] }
+
+  - name: a parameter for a picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { type: {} }
+      filter: { conditions: [{ field: planType, operator: neq, value: { param: type } }] }
+      fields: [planName]
+    parameters: { type: hdhp }
+    expect: { error: parameter, mentions: [plans, type, planType, hdhp] }
+
+  - name: a parameter for a multi_picklist with an empty option list
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      parameters: { network: {} }
+      filter: { conditions: [{ field: networks, operator: contains, value: { param: network } }] }
+      fields: [planName]
+    parameters: { network: national }
+    expect: { error: parameter, mentions: [plans, network, networks, national] }
+
+  - name: isNull needs no options
+    model: *no-options
+    records: *optionless
+    dataset:
+      name: plans
+      entity: BenefitPlan
+      filter: { conditions: [{ field: planType, operator: isNull }] }
+      fields: [planName]
+    expect: { ids: [P2] }

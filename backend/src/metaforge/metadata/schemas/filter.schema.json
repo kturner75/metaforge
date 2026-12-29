@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12",
+  "$id": "https://metaforge.dev/schemas/filter.schema.json",
+  "title": "MetaForge Saved Filter",
+  "description": "Schema for metadata/filters/*.yaml files (MF-052). A saved filter is a named filter that datasets for the same entity can reuse.",
+  "$ref": "#/$defs/filterFile",
+  "$defs": {
+    "filterFile": {
+      "type": "object",
+      "required": ["filter"],
+      "additionalProperties": false,
+      "properties": {
+        "filter": { "$ref": "#/$defs/savedFilter" }
+      }
+    },
+
+    "savedFilter": {
+      "type": "object",
+      "required": ["name", "entity", "conditions"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\S",
+          "description": "Unique filter name; a dataset refers to it with { use: <name> }"
+        },
+        "entity": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The entity whose records the filter selects"
+        },
+        "description": { "type": "string" },
+        "parameters": { "$ref": "#/$defs/parameters" },
+        "operator": { "$ref": "#/$defs/groupOperator" },
+        "conditions": { "$ref": "#/$defs/conditions" }
+      }
+    },
+
+    "conditions": {
+      "type": "array",
+      "description": "Conditions and nested groups. An empty list means no condition. A saved filter can't use another saved filter.",
+      "items": {
+        "type": "object",
+        "if": { "required": ["conditions"] },
+        "then": { "$ref": "#/$defs/group" },
+        "else": { "$ref": "#/$defs/condition" }
+      }
+    },
+
+    "group": {
+      "type": "object",
+      "required": ["conditions"],
+      "additionalProperties": false,
+      "properties": {
+        "operator": { "$ref": "#/$defs/groupOperator" },
+        "conditions": { "$ref": "#/$defs/conditions" }
+      }
+    },
+
+    "groupOperator": {
+      "description": "How the group's conditions combine; 'and' when left out",
+      "enum": ["and", "or", "AND", "OR"]
+    },
+
+    "condition": {
+      "type": "object",
+      "required": ["field", "operator"],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A field of the entity, or one step up: <relation field>.<field of the parent>, e.g. clientId.pbm"
+        },
+        "operator": {
+          "description": "What each field type allows: text, id and similar: eq, neq, in, notIn, contains, startsWith. Number, currency, percent, date, datetime: eq, neq, gt, gte, lt, lte, between, in, notIn. Picklist and relation: eq, neq, in, notIn. Checkbox and boolean: eq, neq. multi_picklist: contains (has this option). Every type: isNull, isNotNull. An empty value matches only isNull, neq and notIn.",
+          "enum": [
+            "eq", "neq", "gt", "gte", "lt", "lte", "in", "notIn",
+            "contains", "startsWith", "isNull", "isNotNull", "between"
+          ]
+        },
+        "value": {
+          "description": "What to compare with: one value, a list for in and notIn, or a list of two for between. { param: <name> } stands for a parameter, as the whole value or as one item of a list. Never empty; isNull and isNotNull take no value. Text is compared exactly, upper and lower case included. A datetime without a time zone is read as UTC.",
+          "if": { "type": "object" },
+          "then": { "$ref": "#/$defs/parameterRef" },
+          "else": {
+            "if": { "type": "array" },
+            "then": {
+              "items": {
+                "if": { "type": "object" },
+                "then": { "$ref": "#/$defs/parameterRef" }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "required": ["operator"],
+        "properties": { "operator": { "enum": ["isNull", "isNotNull"] } }
+      },
+      "then": { "properties": { "value": { "not": {} } } },
+      "else": { "required": ["value"] }
+    },
+
+    "parameterRef": {
+      "type": "object",
+      "required": ["param"],
+      "additionalProperties": false,
+      "properties": {
+        "param": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The name of a declared parameter"
+        }
+      }
+    },
+
+    "parameters": {
+      "type": "object",
+      "description": "The values a run needs, by name. Each takes the type of the field it is compared with, and every one must be used by a condition.",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": { "$ref": "#/$defs/parameter" }
+    },
+
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "type": "boolean",
+          "description": "true when left out. false needs a default, so a condition is never switched off."
+        },
+        "default": {
+          "description": "Used when a run gives no value (missing, null, blank or an empty list)"
+        },
+        "description": { "type": "string" }
+      }
+    }
+  }
+}

@@ -10,6 +10,7 @@ Sequences are scoped based on entity scope:
 Supports both SQLite and PostgreSQL dialects.
 """
 
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 
@@ -38,6 +39,10 @@ class SequenceService:
             )
         """)
         self.conn.commit()
+
+    def _undo_on_error(self) -> AbstractContextManager[Any]:
+        """PostgreSQL refuses the next statement too unless a failed one is undone."""
+        return self.conn.transaction() if self.dialect == "postgresql" else nullcontext()
 
     def next_id(
         self,
@@ -136,16 +141,17 @@ class SequenceService:
         # next_value is always the NEXT value to use; we read it, then bump it.
         # We return next_value BEFORE the increment (next_value - 1 after bump
         # equals the value we should use).
-        result = self.conn.execute(
-            """
-            INSERT INTO _sequences (entity, tenant_id, next_value)
-            VALUES (%s, %s, 2)
-            ON CONFLICT (entity, tenant_id) DO UPDATE
-                SET next_value = _sequences.next_value + 1
-            RETURNING next_value - 1 AS current_value
-            """,
-            [entity_name, tenant_key],
-        ).fetchone()
+        with self._undo_on_error():
+            result = self.conn.execute(
+                """
+                INSERT INTO _sequences (entity, tenant_id, next_value)
+                VALUES (%s, %s, 2)
+                ON CONFLICT (entity, tenant_id) DO UPDATE
+                    SET next_value = _sequences.next_value + 1
+                RETURNING next_value - 1 AS current_value
+                """,
+                [entity_name, tenant_key],
+            ).fetchone()
 
         self.conn.commit()
 
@@ -172,14 +178,15 @@ class SequenceService:
         else:
             placeholder = "?"
 
-        cursor = self.conn.execute(
-            f"""
-            SELECT next_value - 1 FROM _sequences
-            WHERE entity = {placeholder} AND tenant_id = {placeholder}
-            """,
-            [entity_name, tenant_key],
-        )
-        row = cursor.fetchone()
+        with self._undo_on_error():
+            cursor = self.conn.execute(
+                f"""
+                SELECT next_value - 1 FROM _sequences
+                WHERE entity = {placeholder} AND tenant_id = {placeholder}
+                """,
+                [entity_name, tenant_key],
+            )
+            row = cursor.fetchone()
         if row is None:
             return 0
         if isinstance(row, dict):
@@ -198,15 +205,16 @@ class SequenceService:
         """
         tenant_key = tenant_id or ""
         if self.dialect == "postgresql":
-            self.conn.execute(
-                """
-                INSERT INTO _sequences (entity, tenant_id, next_value)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (entity, tenant_id) DO UPDATE
-                    SET next_value = EXCLUDED.next_value
-                """,
-                [entity_name, tenant_key, start_value],
-            )
+            with self._undo_on_error():
+                self.conn.execute(
+                    """
+                    INSERT INTO _sequences (entity, tenant_id, next_value)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (entity, tenant_id) DO UPDATE
+                        SET next_value = EXCLUDED.next_value
+                    """,
+                    [entity_name, tenant_key, start_value],
+                )
         else:
             self.conn.execute(
                 """

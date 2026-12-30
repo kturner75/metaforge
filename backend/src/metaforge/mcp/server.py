@@ -42,6 +42,7 @@ from metaforge.metadata.status import (
     serialize_options,
     serialize_status,
 )
+from metaforge.persistence.cascade import delete_with_relations
 from metaforge.persistence.filters import InvalidQueryError, with_tenant_filter
 from metaforge.validation import Operation
 from metaforge.views.types import (
@@ -733,8 +734,10 @@ async def delete_record(entity: str, id: str) -> dict[str, Any]:
                 "errors": [e.to_dict() for e in result.validation.errors],
             }
 
-    # Handle relation constraints
-    relation_errors = adapter.handle_delete_relations(entity_model, id, svc.metadata_loader)
+    # Handle relation constraints and delete the record, all or nothing
+    deleted, relation_errors = delete_with_relations(
+        adapter, entity_model, id, svc.metadata_loader
+    )
     if relation_errors:
         return {
             "valid": False,
@@ -744,8 +747,7 @@ async def delete_record(entity: str, id: str) -> dict[str, Any]:
             ],
         }
 
-    success = adapter.delete(entity_model, id)
-    if not success:
+    if not deleted:
         return {"error": f"Record '{id}' not found in {entity}"}
 
     return {"success": True}

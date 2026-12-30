@@ -27,8 +27,10 @@ Helper methods:
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime
+from threading import RLock
 from typing import Any
 
 from metaforge.core.types import get_storage_type
@@ -43,10 +45,29 @@ from metaforge.persistence.filters import (
     check_field,
     check_measure,
     check_query,
+    explain_refused_value,
     quote_identifier,
     with_tenant_filter,
 )
 from metaforge.persistence.sequences import SequenceService
+
+# Missing table and missing column
+_NOT_THERE = {"42P01", "42703"}
+# What a value of the wrong type fails with, besides psycopg's DataError: no such
+# operator, mismatched types, no cast, unknown type, ambiguous operator
+_WRONG_TYPE = {"42883", "42804", "42846", "42P18", "42725"}
+
+
+def _is_value_error(exc: Exception) -> bool:
+    """Whether a statement failed over what was in it, not over the server or its tables."""
+    import psycopg
+
+    if isinstance(exc, (psycopg.DataError, UnicodeEncodeError)):
+        return True
+    if not isinstance(exc, psycopg.ProgrammingError):
+        return False
+    # Without a code it comes from psycopg itself, which can't send such a value
+    return exc.sqlstate is None or exc.sqlstate in _WRONG_TYPE
 
 
 def _col(name: str) -> str:
@@ -67,6 +88,9 @@ class PostgreSQLAdapter:
         self.url = url.replace("postgresql+psycopg://", "postgresql://")
         self.conn: Any = None
         self._sequence_service: SequenceService | None = None
+        # Worker threads share the connection, and transaction blocks have to close
+        # in the order they were opened. Reentrant, because the methods nest.
+        self._lock = RLock()
 
     def connect(self) -> None:
         """Establish database connection."""
@@ -83,6 +107,77 @@ class PostgreSQLAdapter:
         if self.conn:
             self.conn.close()
             self.conn = None
+
+    # ------------------------------------------------------------------
+    # Undoing a statement that fails
+    #
+    # After an error PostgreSQL refuses everything until a rollback, and a
+    # rollback of the connection would also take the uncommitted work of a save
+    # or delete. So every statement runs in one of these two blocks, which undo
+    # only what ran inside them. Never await inside one: another request would
+    # use the connection in between.
+    # ------------------------------------------------------------------
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """For statements that only read: a savepoint, or a transaction if none is open."""
+        with self._lock, self.conn.transaction():
+            yield
+
+    @contextmanager
+    def undo_on_error(self, *, then_commit: bool = False) -> Iterator[None]:
+        """For statements that write; see ``PersistenceAdapter.undo_on_error()``."""
+        from psycopg.pq import TransactionStatus
+
+        with self._lock:
+            if self.conn.info.transaction_status == TransactionStatus.IDLE:
+                # Not transaction(): with none open that commits, and the caller decides
+                try:
+                    yield
+                except BaseException:
+                    if not self.conn.closed:
+                        self.conn.rollback()  # holds nothing but this block's work
+                    raise
+            else:
+                with self.conn.transaction():
+                    yield
+            if then_commit:
+                self.conn.commit()
+
+    def has_uncommitted_work(self) -> bool:
+        """See ``PersistenceAdapter.has_uncommitted_work()``."""
+        from psycopg.pq import TransactionStatus
+
+        with self._lock:
+            if self.conn.info.transaction_status != TransactionStatus.INTRANS:
+                return False
+            # Open, but maybe only by a read outside these blocks. A write takes an id.
+            sql = "SELECT pg_current_xact_id_if_assigned() IS NOT NULL AS written"
+            with self.reading():
+                return self.conn.execute(sql).fetchone()["written"]
+
+    @contextmanager
+    def _answering(self, entity: EntityModel, filter: dict | None) -> Iterator[None]:
+        """Read, and say so if the reason it fails is a value in the filter."""
+        try:
+            with self.reading():
+                yield
+        except Exception as exc:
+            if _is_value_error(exc):
+                explain_refused_value(
+                    entity, filter, _col, "%s", lambda *test: self._refuses(entity, *test)
+                )
+            raise
+
+    def _refuses(self, entity: EntityModel, where: str, values: list[Any]) -> bool:
+        """Whether this condition fails over its value when it is the only one."""
+        sql = f"SELECT 1 FROM {self._table_name(entity.name)} WHERE {where} LIMIT 1"
+        try:
+            with self.reading():
+                self.conn.execute(sql, values)
+        except Exception as exc:
+            return _is_value_error(exc)
+        return False
 
     # ------------------------------------------------------------------
     # Identifier helpers
@@ -137,8 +232,8 @@ class PostgreSQLAdapter:
 
         table_name = self._table_name(entity.name)
         sql = f"CREATE TABLE IF NOT EXISTS {table_name} ({', '.join(columns)})"
-        self.conn.execute(sql)
-        self.conn.commit()
+        with self.undo_on_error(then_commit=True):
+            self.conn.execute(sql)
 
     # ------------------------------------------------------------------
     # CRUD
@@ -166,12 +261,7 @@ class PostgreSQLAdapter:
         # Generate sequence-based ID if not provided
         pk = entity.primary_key
         if pk not in data or data[pk] is None:
-            data[pk] = self._sequence_service.next_id(
-                entity_name=entity.name,
-                abbreviation=entity.abbreviation,
-                scope=entity.scope,
-                tenant_id=tenant_id,
-            )
+            data[pk] = self.next_id(entity, tenant_id)
 
         # Add audit timestamps
         now = datetime.utcnow().isoformat()
@@ -189,8 +279,8 @@ class PostgreSQLAdapter:
         table_name = self._table_name(entity.name)
         sql = f"INSERT INTO {table_name} ({quoted_cols}) VALUES ({placeholders})"
 
-        self.conn.execute(sql, values)
-        self.conn.commit()
+        with self.undo_on_error(then_commit=True):
+            self.conn.execute(sql, values)
 
         return self.get(entity, data[pk])  # type: ignore[return-value]
 
@@ -204,8 +294,8 @@ class PostgreSQLAdapter:
         select_cols = self._select_cols(entity)
         sql = f"SELECT {select_cols} FROM {table_name} WHERE {_col(pk)} = %s"
 
-        cursor = self.conn.execute(sql, [id])
-        row = cursor.fetchone()
+        with self.reading():
+            row = self.conn.execute(sql, [id]).fetchone()
 
         return dict(row) if row else None
 
@@ -234,8 +324,8 @@ class PostgreSQLAdapter:
         pk = entity.primary_key
         sql = f"UPDATE {table_name} SET {set_clause} WHERE {_col(pk)} = %s"
 
-        self.conn.execute(sql, values)
-        self.conn.commit()
+        with self.undo_on_error(then_commit=True):
+            self.conn.execute(sql, values)
 
         return self.get(entity, id)
 
@@ -248,8 +338,8 @@ class PostgreSQLAdapter:
         pk = entity.primary_key
         sql = f"DELETE FROM {table_name} WHERE {_col(pk)} = %s"
 
-        cursor = self.conn.execute(sql, [id])
-        self.conn.commit()
+        with self.undo_on_error(then_commit=True):
+            cursor = self.conn.execute(sql, [id])
 
         return cursor.rowcount > 0
 
@@ -261,12 +351,13 @@ class PostgreSQLAdapter:
         """Take the next id for an entity from its sequence. This commits."""
         if not self._sequence_service:
             raise RuntimeError("Database not connected")
-        return self._sequence_service.next_id(
-            entity_name=entity.name,
-            abbreviation=entity.abbreviation,
-            scope=entity.scope,
-            tenant_id=tenant_id,
-        )
+        with self._lock:
+            return self._sequence_service.next_id(
+                entity_name=entity.name,
+                abbreviation=entity.abbreviation,
+                scope=entity.scope,
+                tenant_id=tenant_id,
+            )
 
     def create_no_commit(
         self,
@@ -280,12 +371,7 @@ class PostgreSQLAdapter:
 
         pk = entity.primary_key
         if pk not in data or data[pk] is None:
-            data[pk] = self._sequence_service.next_id(
-                entity_name=entity.name,
-                abbreviation=entity.abbreviation,
-                scope=entity.scope,
-                tenant_id=tenant_id,
-            )
+            data[pk] = self.next_id(entity, tenant_id)
 
         now = datetime.utcnow().isoformat()
         if "createdAt" in [f.name for f in entity.fields]:
@@ -301,10 +387,10 @@ class PostgreSQLAdapter:
         table_name = self._table_name(entity.name)
         sql = f"INSERT INTO {table_name} ({quoted_cols}) VALUES ({placeholders})"
 
-        self.conn.execute(sql, values)
         # No commit — caller manages transaction
-
-        return self.get(entity, data[pk])  # type: ignore[return-value]
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
+            return self.get(entity, data[pk])  # type: ignore[return-value]
 
     def update_no_commit(
         self, entity: EntityModel, id: str, data: dict[str, Any]
@@ -332,10 +418,10 @@ class PostgreSQLAdapter:
         pk = entity.primary_key
         sql = f"UPDATE {table_name} SET {set_clause} WHERE {_col(pk)} = %s"
 
-        self.conn.execute(sql, values)
         # No commit — caller manages transaction
-
-        return self.get(entity, id)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
+            return self.get(entity, id)
 
     def delete_no_commit(self, entity: EntityModel, id: str) -> bool:
         """Delete a record without committing."""
@@ -346,8 +432,9 @@ class PostgreSQLAdapter:
         pk = entity.primary_key
         sql = f"DELETE FROM {table_name} WHERE {_col(pk)} = %s"
 
-        cursor = self.conn.execute(sql, [id])
         # No commit — caller manages transaction
+        with self.undo_on_error():
+            cursor = self.conn.execute(sql, [id])
 
         return cursor.rowcount > 0
 
@@ -355,13 +442,15 @@ class PostgreSQLAdapter:
         """Commit the current transaction."""
         if not self.conn:
             raise RuntimeError("Database not connected")
-        self.conn.commit()
+        with self._lock:
+            self.conn.commit()
 
     def rollback(self) -> None:
         """Roll back the current transaction."""
         if not self.conn:
             raise RuntimeError("Database not connected")
-        self.conn.rollback()
+        with self._lock:
+            self.conn.rollback()
 
     # ------------------------------------------------------------------
     # Relation handling
@@ -392,10 +481,11 @@ class PostgreSQLAdapter:
         if plan.errors:
             return plan.errors
 
-        for other, fk_field, ids in plan.nullify:
-            self._nullify_ids(other, fk_field, ids)
-        for other, ids in reversed(plan.deletes):
-            self._delete_ids(other, ids)
+        with self.undo_on_error():
+            for other, fk_field, ids in plan.nullify:
+                self._nullify_ids(other, fk_field, ids)
+            for other, ids in reversed(plan.deletes):
+                self._delete_ids(other, ids)
         return []
 
     def _select_referencing_ids(
@@ -409,18 +499,22 @@ class PostgreSQLAdapter:
         pk = entity.primary_key
         found: list[Any] = []
         try:
-            for batch in chunks(values):
-                marks = ", ".join("%s" for _ in batch)
-                sql = (
-                    f"SELECT {_col(pk)} FROM {table_name}"
-                    f" WHERE {_col(fk_field)} IN ({marks})"
-                )
-                for row in self.conn.execute(sql, batch).fetchall():
-                    # dict_row gives a dict keyed by column name
-                    found.append(next(iter(row.values())) if isinstance(row, dict) else row[0])
-        except Exception:
-            # Same tolerance as before MF-028: a missing table means nothing refers.
-            return []
+            with self.reading():
+                for batch in chunks(values):
+                    marks = ", ".join("%s" for _ in batch)
+                    sql = (
+                        f"SELECT {_col(pk)} FROM {table_name}"
+                        f" WHERE {_col(fk_field)} IN ({marks})"
+                    )
+                    for row in self.conn.execute(sql, batch).fetchall():
+                        # dict_row gives a dict keyed by column name
+                        found.append(next(iter(row.values())) if isinstance(row, dict) else row[0])
+        except Exception as exc:
+            # No table or column (e.g. a draft that was never created): nothing refers.
+            # After any other error nobody knows, so the delete must not go on.
+            if getattr(exc, "sqlstate", None) in _NOT_THERE:
+                return []
+            raise
         return found
 
     def _delete_ids(self, entity: EntityModel, ids: list[Any]) -> None:
@@ -500,12 +594,13 @@ class PostgreSQLAdapter:
             f"SELECT {select_fields} FROM {table_name}"
             f"{where_clause}{order_clause}{limit_clause}"
         )
-        cursor = self.conn.execute(sql, where_values + order_values)
-        rows = [dict(row) for row in cursor.fetchall()]
-
-        # Get total count
         count_sql = f"SELECT COUNT(*) FROM {table_name}{where_clause}"
-        count_row = self.conn.execute(count_sql, where_values).fetchone()
+        with self._answering(entity, filter):
+            cursor = self.conn.execute(sql, where_values + order_values)
+            rows = [dict(row) for row in cursor.fetchall()]
+
+            # Get total count
+            count_row = self.conn.execute(count_sql, where_values).fetchone()
         if isinstance(count_row, dict):
             total = list(count_row.values())[0]
         else:
@@ -640,8 +735,9 @@ class PostgreSQLAdapter:
             f"SELECT {select_clause} FROM {table_name}"
             f"{where_clause}{group_clause}{order_clause}"
         )
-        cursor = self.conn.execute(sql, where_values)
-        rows = [dict(row) for row in cursor.fetchall()]
+        with self._answering(entity, filter):
+            cursor = self.conn.execute(sql, where_values)
+            rows = [dict(row) for row in cursor.fetchall()]
 
         return {"data": rows, "total": len(rows)}
 
@@ -757,10 +853,11 @@ class PostgreSQLAdapter:
         )
 
         try:
-            cursor = self.conn.execute(sql, [*values, *ids])
-            return [dict(row) for row in cursor.fetchall()]
+            with self.reading():
+                cursor = self.conn.execute(sql, [*values, *ids])
+                return [dict(row) for row in cursor.fetchall()]
         except Exception:
-            return []
+            return []  # only names to show, so the records come back without them
 
 
 # ------------------------------------------------------------------

@@ -1,7 +1,8 @@
 """SQLite persistence adapter."""
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,11 +23,34 @@ from metaforge.persistence.filters import (
     check_field,
     check_measure,
     check_query,
+    explain_refused_value,
     quote_identifier,
     with_tenant_filter,
 )
 from metaforge.persistence.sequences import SequenceService
 from metaforge.metadata.status import rank_case
+
+
+# A value sqlite3 can't pass on: a list or an object (which error depends on the Python
+# version), a number that is too large, text that isn't valid Unicode
+_VALUE_ERRORS = (
+    sqlite3.InterfaceError,
+    sqlite3.ProgrammingError,
+    OverflowError,
+    UnicodeEncodeError,
+)
+
+
+def _is_value_error(exc: Exception) -> bool:
+    return isinstance(exc, _VALUE_ERRORS)
+
+
+def _is_long_pattern(exc: Exception) -> bool:
+    """Whether the text to look for is longer than SQLite's LIKE takes."""
+    return (
+        isinstance(exc, sqlite3.OperationalError)
+        and str(exc) == "LIKE or GLOB pattern too complex"
+    )
 
 
 class SQLiteAdapter:
@@ -51,6 +75,67 @@ class SQLiteAdapter:
         if self.conn:
             self.conn.close()
             self.conn = None
+
+    @contextmanager
+    def undo_on_error(self, *, then_commit: bool = False) -> Iterator[None]:
+        """See ``PersistenceAdapter.undo_on_error()``."""
+        within = self.conn.in_transaction
+        if within:
+            self.conn.execute("SAVEPOINT undo_on_error")
+        try:
+            yield
+            if then_commit:
+                self.conn.commit()  # fails when the file is locked, and leaves all pending
+        except BaseException:
+            if not within:
+                self.conn.rollback()  # holds nothing but this block's work
+            elif self.conn.in_transaction:  # some errors end the transaction by themselves
+                self.conn.execute("ROLLBACK TO undo_on_error")
+                self.conn.execute("RELEASE undo_on_error")
+            raise
+        if within and self.conn.in_transaction:
+            self.conn.execute("RELEASE undo_on_error")
+
+    def has_uncommitted_work(self) -> bool:
+        """See ``PersistenceAdapter.has_uncommitted_work()``.
+
+        sqlite3 opens a transaction for a write, not for a read, and leaves it open
+        when the write fails. So the methods below undo a write that fails.
+        """
+        return self.conn.in_transaction
+
+    @contextmanager
+    def _answering(self, entity: EntityModel, filter: dict | None) -> Iterator[None]:
+        """Say so if the reason a read fails is a value in the filter."""
+        try:
+            yield
+        except Exception as exc:
+            for same, needs in ((_is_value_error, None), (_is_long_pattern, "shorter text")):
+                if same(exc):
+                    explain_refused_value(
+                        entity,
+                        filter,
+                        str,
+                        "?",
+                        lambda *test: self._refuses(entity, same, *test),
+                        needs,
+                    )
+            raise
+
+    def _refuses(
+        self,
+        entity: EntityModel,
+        same: Callable[[Exception], bool],
+        where: str,
+        values: list[Any],
+    ) -> bool:
+        """Whether this condition fails the same way when it is the only one."""
+        sql = f"SELECT 1 FROM {self._table_name(entity.name)} WHERE {where} LIMIT 1"
+        try:
+            self.conn.execute(sql, values).fetchall()
+        except Exception as exc:
+            return same(exc)
+        return False
 
     def initialize_entity(self, entity: EntityModel) -> None:
         """Create table for entity if it doesn't exist."""
@@ -114,7 +199,8 @@ class SQLiteAdapter:
         table_name = self._table_name(entity.name)
         sql = f"INSERT INTO {table_name} ({', '.join(field_names)}) VALUES ({', '.join(placeholders)})"
 
-        self.conn.execute(sql, values)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
         self.conn.commit()
 
         return self.get(entity, data[pk])
@@ -162,7 +248,8 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"UPDATE {table_name} SET {set_clause} WHERE {pk} = ?"
 
-        self.conn.execute(sql, values)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
         self.conn.commit()
 
         return self.get(entity, id)
@@ -176,7 +263,8 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"DELETE FROM {table_name} WHERE {pk} = ?"
 
-        cursor = self.conn.execute(sql, [id])
+        with self.undo_on_error():
+            cursor = self.conn.execute(sql, [id])
         self.conn.commit()
 
         return cursor.rowcount > 0
@@ -234,10 +322,10 @@ class SQLiteAdapter:
         phs = ", ".join(placeholders)
         sql = f"INSERT INTO {table_name} ({cols}) VALUES ({phs})"
 
-        self.conn.execute(sql, values)
-        # No commit — caller manages transaction
-
-        return self.get(entity, data[pk])
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
+            # No commit — caller manages transaction
+            return self.get(entity, data[pk])
 
     def update_no_commit(
         self, entity: EntityModel, id: str, data: dict[str, Any]
@@ -268,10 +356,10 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"UPDATE {table_name} SET {set_clause} WHERE {pk} = ?"
 
-        self.conn.execute(sql, values)
-        # No commit — caller manages transaction
-
-        return self.get(entity, id)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
+            # No commit — caller manages transaction
+            return self.get(entity, id)
 
     def delete_no_commit(self, entity: EntityModel, id: str) -> bool:
         """Delete a record without committing.
@@ -285,7 +373,8 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"DELETE FROM {table_name} WHERE {pk} = ?"
 
-        cursor = self.conn.execute(sql, [id])
+        with self.undo_on_error():
+            cursor = self.conn.execute(sql, [id])
         # No commit — caller manages transaction
 
         return cursor.rowcount > 0
@@ -327,10 +416,11 @@ class SQLiteAdapter:
         if plan.errors:
             return plan.errors
 
-        for other, fk_field, ids in plan.nullify:
-            self._nullify_ids(other, fk_field, ids)
-        for other, ids in reversed(plan.deletes):
-            self._delete_ids(other, ids)
+        with self.undo_on_error():
+            for other, fk_field, ids in plan.nullify:
+                self._nullify_ids(other, fk_field, ids)
+            for other, ids in reversed(plan.deletes):
+                self._delete_ids(other, ids)
         return []
 
     def _select_referencing_ids(
@@ -348,9 +438,12 @@ class SQLiteAdapter:
                 marks = ", ".join("?" for _ in batch)
                 sql = f"SELECT {pk} FROM {table_name} WHERE {fk_field} IN ({marks})"
                 found.extend(row[0] for row in self.conn.execute(sql, batch).fetchall())
-        except sqlite3.OperationalError:
-            # No table yet (e.g. a draft that was never created): nothing refers.
-            return []
+        except sqlite3.OperationalError as exc:
+            # No table or column (e.g. a draft that was never created): nothing refers.
+            # After any other error nobody knows, so the delete must not go on.
+            if str(exc).startswith(("no such table", "no such column")):
+                return []
+            raise
         return found
 
     def _delete_ids(self, entity: EntityModel, ids: list[Any]) -> None:
@@ -418,12 +511,13 @@ class SQLiteAdapter:
 
         # Execute query
         sql = f"SELECT {select_fields} FROM {table_name}{where_clause}{order_clause}{limit_clause}"
-        cursor = self.conn.execute(sql, where_values + order_values)
-        rows = [dict(row) for row in cursor.fetchall()]
-
-        # Get total count
         count_sql = f"SELECT COUNT(*) FROM {table_name}{where_clause}"
-        total = self.conn.execute(count_sql, where_values).fetchone()[0]
+        with self._answering(entity, filter):
+            cursor = self.conn.execute(sql, where_values + order_values)
+            rows = [dict(row) for row in cursor.fetchall()]
+
+            # Get total count
+            total = self.conn.execute(count_sql, where_values).fetchone()[0]
 
         return {
             "data": rows,
@@ -535,8 +629,9 @@ class SQLiteAdapter:
             order_clause = f" ORDER BY {', '.join(group_parts)}"
 
         sql = f"SELECT {select_clause} FROM {table_name}{where_clause}{group_clause}{order_clause}"
-        cursor = self.conn.execute(sql, where_values)
-        rows = [dict(row) for row in cursor.fetchall()]
+        with self._answering(entity, filter):
+            cursor = self.conn.execute(sql, where_values)
+            rows = [dict(row) for row in cursor.fetchall()]
 
         return {"data": rows, "total": len(rows)}
 

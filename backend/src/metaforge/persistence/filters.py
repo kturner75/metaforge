@@ -22,10 +22,11 @@ A record without a value matches ``neq`` and ``notIn``, and no other comparison
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from metaforge.core.filters import CONDITION_OPERATORS, GROUP_OPERATORS, MAX_FILTER_DEPTH
+from metaforge.core.types import get_storage_type
 from metaforge.metadata.loader import EntityModel, account_entity, is_tenant_filtered
 
 _COMPARISONS = {"eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
@@ -253,3 +254,80 @@ def _build_condition(
     if any(item is None for item in value):  # matches nothing, as before
         return f"{field} NOT IN ({marks})", list(value)
     return f"({field} NOT IN ({marks}) OR {field} IS NULL)", list(value)
+
+
+# ---------------------------------------------------------------------------
+# Values a database refuses
+#
+# The databases differ in what they compare (SQLite answers a number compared
+# with text, PostgreSQL doesn't), so the database decides: nothing is refused up
+# front. Only once a query has failed is the reason looked for here.
+# ---------------------------------------------------------------------------
+
+
+def explain_refused_value(
+    entity: EntityModel,
+    filter: dict[str, Any] | None,
+    column: Callable[[str], str],
+    placeholder: str,
+    refuses: Callable[[str, list[Any]], bool],
+    needs: str | None = None,
+) -> None:
+    """Raise InvalidQueryError if a query failed over a value in the caller's filter.
+
+    ``refuses`` runs one condition by itself and tells whether the database can't
+    answer it because of its value. ``needs`` is what the refused value has to be, for
+    when the failure itself tells; otherwise it follows from the field. Does nothing when
+    the failure has another cause, or lies in a condition the caller didn't write.
+    """
+    types = {f.name: f.type for f in entity.fields}
+    for condition in _callers_conditions(filter):
+        name, operator = condition["field"], condition["operator"]
+        storage = get_storage_type(types[name])
+        needed = needs or _what_it_needs(storage, operator, condition.get("value"))
+        if needed and refuses(*_build_condition(entity, condition, column, placeholder)):
+            raise InvalidQueryError(
+                f"Filter operator '{operator}' for field '{name}' needs {needed}"
+            )
+
+
+def _callers_conditions(group: dict[str, Any] | None) -> Iterator[dict[str, Any]]:
+    for item in group["conditions"] if group else ():
+        if "conditions" in item:
+            yield from _callers_conditions(item)
+        elif not isinstance(item, _TenantCondition):
+            yield item
+
+
+def _what_it_needs(storage: str, operator: str, value: Any) -> str | None:
+    """What a condition needs instead of its value; None if the value is as it should be."""
+    if operator in ("isNull", "isNotNull"):
+        return None
+    if operator in ("contains", "startsWith"):
+        return _one_value(storage, str(value)) if storage == "TEXT" else "a field that holds text"
+    if operator not in ("in", "notIn", "between"):
+        return _one_value(storage, value)
+    needs = next((n for item in value if (n := _one_value(storage, item))), None)
+    size = "two values" if operator == "between" else "values"
+    return f"a list of {size}, each of them {needs}" if needs else None
+
+
+def _one_value(storage: str, value: Any) -> str | None:
+    if value is None:
+        return None
+    if storage == "TEXT":
+        if not isinstance(value, str):
+            return "text"
+        return None if storable_text(value) else "text without NUL or other invalid characters"
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 2**63:
+        return None
+    return "1 or 0" if storage == "INTEGER" else "a number the database can store"
+
+
+def storable_text(text: str) -> bool:
+    """Whether PostgreSQL can hold this text; if not, no stored value is equal to it."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return "\0" not in text

@@ -41,6 +41,11 @@ createdb metaforge
 export DATABASE_URL=postgresql://kevinturner@localhost/metaforge
 ```
 
+### When a statement fails
+
+A statement that fails undoes itself and nothing else, so the next request works and the uncommitted work of a save or delete stays. PostgreSQL would refuse everything until a rollback, so in `persistence/postgresql.py` every statement runs inside `reading()` or `undo_on_error()`; never `await` inside one of them.
+A filter value the database can't use gets a 400 that names the field and what it needs. The database decides, so the two differ: SQLite compares a number with a text field, PostgreSQL refuses to.
+
 ### SQLite (fallback)
 
 No configuration needed — if `DATABASE_URL` is unset the backend creates `data/metaforge.db` at the project root automatically.

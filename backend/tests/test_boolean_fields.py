@@ -445,7 +445,7 @@ def test_text_true_and_false_in_saves_and_filters(caller, database):
         found = caller.query(filter=where(field, "eq", val))
         assert [row["id"] for row in found.data] == ["T1"], (field, val)
 
-    # Other words ("True", "yes", "on") are never converted; legacy records stay as stored
+    # Other words ("True", "yes", "on") are never converted; rows holding them stay as stored
     if database == "sqlite":
         for idx, raw in enumerate(("True", "yes", "on"), start=1):
             caller.db.conn.execute(
@@ -463,6 +463,33 @@ def test_text_true_and_false_in_saves_and_filters(caller, database):
             assert caller.create(id=f"B-{raw}", name=raw, active=raw).broke
             expected = "Filter operator 'eq' for field 'active' needs true or false"
             assert caller.query(filter=where("active", "eq", raw)).refused == expected
+
+
+@pytest.mark.parametrize("database", ["sqlite"], indirect=True)
+def test_existing_text_true_converted_on_next_save(caller):
+    """A record already holding "true" keeps it until saved; any save stores 1."""
+    caller.db.conn.execute("INSERT INTO item (id, name, active) VALUES ('L1', 'Old', 'true')")
+    caller.db.commit()
+
+    before = caller.get("L1")
+    assert before.data is not None, before
+    assert before.data["active"] == "true"
+    stored_before = caller.db.conn.execute(
+        "SELECT typeof(active), active FROM item WHERE id = 'L1'"
+    ).fetchone()
+    assert tuple(stored_before) == ("text", "true")
+
+    updated = caller.update("L1", name="New")
+    assert updated.data is not None, updated
+    assert updated.data["name"] == "New"
+    assert_int(updated.data["active"], 1)
+    stored_after = caller.db.conn.execute(
+        "SELECT typeof(active), active FROM item WHERE id = 'L1'"
+    ).fetchone()
+    assert tuple(stored_after) == ("integer", 1)
+
+    found = caller.query(filter=where("active", "eq", True))
+    assert [r["id"] for r in found.data] == ["L1"]
 
 
 # ---------------------------------------------------------------------------

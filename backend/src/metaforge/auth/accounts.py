@@ -113,12 +113,9 @@ def create_user_no_commit(
         "tenantId": tenant_id,
         "role": NEW_USER_ROLE,
     }
-    try:
+    with adapter.undo_on_error():
         user = adapter.create_no_commit(entity, data, tenant_id=tenant_id)
         adapter.create_no_commit(membership, link, tenant_id=tenant_id)
-    except Exception:
-        adapter.rollback()
-        raise
     return user
 
 

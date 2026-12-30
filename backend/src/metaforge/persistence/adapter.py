@@ -1,6 +1,7 @@
 """PersistenceAdapter Protocol — shared interface for all database adapters."""
 
 from collections.abc import Mapping
+from contextlib import AbstractContextManager
 from typing import Any, Protocol, runtime_checkable
 
 from metaforge.datasets import DatasetDefinition, ReadAccess
@@ -109,3 +110,12 @@ class PersistenceAdapter(Protocol):
     def commit(self) -> None: ...
 
     def rollback(self) -> None: ...
+
+    def undo_on_error(self, *, then_commit: bool = False) -> AbstractContextManager[None]:
+        """A block whose writes are undone if it ends in an error, and nothing else is.
+
+        Uncommitted work from before the block stays, and can still be committed.
+        ``then_commit`` commits after it. Nothing inside may commit (taking an id
+        from a sequence does) or await.
+        """
+        ...

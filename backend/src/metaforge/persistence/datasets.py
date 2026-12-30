@@ -54,7 +54,12 @@ from metaforge.datasets.values import (
 )
 from metaforge.metadata.loader import EntityModel, FieldDefinition
 from metaforge.persistence.cascade import chunks
-from metaforge.persistence.filters import build_where, quote_identifier, with_tenant_filter
+from metaforge.persistence.filters import (
+    build_where,
+    quote_identifier,
+    storable_text,
+    with_tenant_filter,
+)
 
 _MAX_INTEGER = 2**63 - 1  # the largest either database takes as LIMIT or OFFSET
 
@@ -587,7 +592,7 @@ def _json_list_holding(option: str) -> str:
 
 def _json_character(character: str) -> str:
     ways = []
-    if character not in '"\\' and character >= " " and _storable(character):
+    if character not in '"\\' and character >= " " and storable_text(character):
         plain = character.isalnum() or not character.isascii()
         ways.append(character if plain else "\\" + character)
     if character in _JSON_ESCAPES:
@@ -601,15 +606,6 @@ def _json_character(character: str) -> str:
         )
     )
     return f"(?:{'|'.join(ways)})"
-
-
-def _storable(text: str) -> bool:
-    """Whether PostgreSQL can hold this text; if not, no stored value is equal to it."""
-    try:
-        text.encode()
-    except UnicodeEncodeError:
-        return False
-    return "\0" not in text
 
 
 def _float_bounds(number: Decimal) -> tuple[float, float]:
@@ -696,9 +692,9 @@ class PostgreSQLDialect:
 
     def _test_text(self, value: Sql, operator: str, operand: Any) -> Sql:
         if operator in ("in", "notIn"):
-            texts = sorted(text for text in operand if _storable(text))
+            texts = sorted(text for text in operand if storable_text(text))
             return compose("({} = ANY({}))", value, Sql("%s::text[]", (texts,)))
-        if not _storable(operand):
+        if not storable_text(operand):
             return Sql("FALSE")
         if operator == "contains":
             return compose("(strpos({}, {}) > 0)", value, self._text(operand))
@@ -769,7 +765,7 @@ class PostgreSQLDialect:
     def transaction(self) -> AbstractContextManager[Any]:
         # A savepoint inside a transaction that is open, or one of its own: a
         # failed run leaves the connection usable and the caller's work pending.
-        return self.adapter.conn.transaction()
+        return self.adapter.reading()
 
     def close(self) -> None:
         pass

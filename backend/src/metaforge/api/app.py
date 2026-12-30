@@ -1,7 +1,8 @@
 """FastAPI application."""
 
 import os
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from metaforge.metadata.status import (
 )
 from metaforge.metadata.validator import validate_metadata_dir
 from metaforge.persistence import PersistenceAdapter, DatabaseConfig, create_adapter, DraftAdapter
+from metaforge.persistence.cascade import delete_with_relations
 from metaforge.persistence.filters import InvalidQueryError, with_tenant_filter
 from metaforge.core.types import get_field_type
 from metaforge.validation import (
@@ -642,6 +644,20 @@ class UpdateRequest(BaseModel):
     acknowledgeWarnings: str | None = None
 
 
+@contextmanager
+def _rolled_back_on_error(adapter: PersistenceAdapter) -> Iterator[None]:
+    """For the part of a save between its write and its commit.
+
+    Its hooks can await, and no savepoint can stay open over that. So an error here
+    ends the transaction, as a hook that aborts the save does.
+    """
+    try:
+        yield
+    except BaseException:  # also a request that is cancelled
+        adapter.rollback()
+        raise
+
+
 @app.post("/api/entities/{entity}")
 async def create_entity(entity: str, request: CreateRequest, http_request: Request):
     """Create a new record with validation."""
@@ -803,27 +819,28 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
     else:
         saved = active_db.create(entity_model, hook_ctx.record, tenant_id=tenant_id)
 
-    # Phase 3c: afterSave hooks (same transaction)
-    if after_save_defs and hook_service:
-        hook_ctx.record = saved
-        hook_result = await hook_service.run_hooks("afterSave", after_save_defs, hook_ctx)
-        if hook_result and hook_result.abort:
-            active_db.rollback()
-            return JSONResponse(
-                status_code=422,
-                content={
-                    "valid": False,
-                    "errors": [{
-                        "message": hook_result.abort,
-                        "code": "HOOK_ABORT",
-                        "severity": "error",
-                    }],
-                },
-            )
+    with _rolled_back_on_error(active_db):
+        # Phase 3c: afterSave hooks (same transaction)
+        if after_save_defs and hook_service:
+            hook_ctx.record = saved
+            hook_result = await hook_service.run_hooks("afterSave", after_save_defs, hook_ctx)
+            if hook_result and hook_result.abort:
+                active_db.rollback()
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "valid": False,
+                        "errors": [{
+                            "message": hook_result.abort,
+                            "code": "HOOK_ABORT",
+                            "severity": "error",
+                        }],
+                    },
+                )
 
-    # Phase 3d: Commit
-    if commit_later:
-        active_db.commit()
+        # Phase 3d: Commit
+        if commit_later:
+            active_db.commit()
 
     # Phase 4: afterCommit hooks (fire-and-forget)
     if after_commit_defs and hook_service:
@@ -1048,27 +1065,28 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
     else:
         saved = active_db.update(entity_model, id, hook_ctx.record)
 
-    # Phase 3c: afterSave hooks (same transaction)
-    if after_save_defs and hook_service:
-        hook_ctx.record = saved
-        hook_result = await hook_service.run_hooks("afterSave", after_save_defs, hook_ctx)
-        if hook_result and hook_result.abort:
-            active_db.rollback()
-            return JSONResponse(
-                status_code=422,
-                content={
-                    "valid": False,
-                    "errors": [{
-                        "message": hook_result.abort,
-                        "code": "HOOK_ABORT",
-                        "severity": "error",
-                    }],
-                },
-            )
+    with _rolled_back_on_error(active_db):
+        # Phase 3c: afterSave hooks (same transaction)
+        if after_save_defs and hook_service:
+            hook_ctx.record = saved
+            hook_result = await hook_service.run_hooks("afterSave", after_save_defs, hook_ctx)
+            if hook_result and hook_result.abort:
+                active_db.rollback()
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        "valid": False,
+                        "errors": [{
+                            "message": hook_result.abort,
+                            "code": "HOOK_ABORT",
+                            "severity": "error",
+                        }],
+                    },
+                )
 
-    # Phase 3d: Commit
-    if has_post_hooks:
-        active_db.commit()
+        # Phase 3d: Commit
+        if has_post_hooks:
+            active_db.commit()
 
     # Phase 4: afterCommit hooks (fire-and-forget)
     if after_commit_defs and hook_service:
@@ -1175,10 +1193,9 @@ async def delete_entity(entity: str, id: str, http_request: Request):
                 },
             )
 
-    # Handle relation constraints (restrict/cascade/setNull)
-    relation_errors = active_db.handle_delete_relations(
-        entity_model, id, metadata_loader
-    )
+    # Handle relation constraints (restrict/cascade/setNull) and delete the record,
+    # all or nothing
+    deleted, relation_errors = delete_with_relations(active_db, entity_model, id, metadata_loader)
     if relation_errors:
         return JSONResponse(
             status_code=422,
@@ -1191,18 +1208,11 @@ async def delete_entity(entity: str, id: str, http_request: Request):
             },
         )
 
-    # Delete the record
-    after_commit_defs = active_lf.get_hook_definitions(entity_model, "afterCommit")
-    if after_commit_defs:
-        success = active_db.delete_no_commit(entity_model, id)
-        active_db.commit()
-    else:
-        success = active_db.delete(entity_model, id)
-
-    if not success:
+    if not deleted:
         raise HTTPException(404, "Record not found")
 
     # Phase 4: afterCommit hooks (fire-and-forget)
+    after_commit_defs = active_lf.get_hook_definitions(entity_model, "afterCommit")
     if after_commit_defs and hook_service:
         await hook_service.run_hooks("afterCommit", after_commit_defs, hook_ctx)
 

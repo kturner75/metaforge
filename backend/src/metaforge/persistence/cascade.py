@@ -17,8 +17,8 @@ The plan is worked out before anything changes:
    deleted invoice.
 3. **Apply** only when nothing blocks: null the pointers, then delete the
    collected records, deepest first. The record itself is left to the caller,
-   which deletes it and commits, as before. Nothing here commits, so a blocked
-   delete changes nothing.
+   ``delete_with_relations()``, which commits or undoes all of it together. A
+   blocked delete changes nothing.
 
 The planner is database-agnostic. Each adapter supplies one lookup,
 ``select_ids(entity, fk_field, values)``, returning the primary keys of the
@@ -29,9 +29,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from metaforge.metadata.loader import EntityModel, FieldDefinition
+
+if TYPE_CHECKING:
+    from metaforge.persistence.adapter import PersistenceAdapter
 
 SelectIds = Callable[[EntityModel, str, list[Any]], list[Any]]
 
@@ -146,3 +149,26 @@ def plan_delete(
     plan.errors = list(dict.fromkeys(plan.errors))
     # The record itself is not in plan.deletes: the caller deletes it.
     return plan
+
+
+class _NotDeleted(Exception):
+    """Ends the block below, so what it changed is undone."""
+
+
+def delete_with_relations(
+    adapter: PersistenceAdapter, entity: EntityModel, id: str, metadata_loader: Any
+) -> tuple[bool, list[str]]:
+    """Run the delete rules, delete the record and commit: all of it, or none.
+
+    Returns:
+        Whether the record was deleted, and the rules that stopped it if any did
+    """
+    errors: list[str] = []
+    try:
+        with adapter.undo_on_error(then_commit=True):
+            errors = adapter.handle_delete_relations(entity, id, metadata_loader)
+            if errors or not adapter.delete_no_commit(entity, id):
+                raise _NotDeleted
+    except _NotDeleted:
+        return False, errors
+    return True, []

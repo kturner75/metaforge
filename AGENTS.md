@@ -53,7 +53,9 @@ npm run lint                 # Lint
 
 On every pull request and on pushes to `main`, `.github/workflows/tests.yml` runs two checks:
 `backend` (`uv lock --check`, `uv sync --frozen --extra dev`, `ruff check src`, `pytest`) and
-`frontend` (`npm ci`, `npm test -- --run`, `npm run build`). Tests that need PostgreSQL are skipped there.
+`frontend` (`npm ci`, `npm test -- --run`, `npm run build`). The backend tests run there with a
+PostgreSQL 17 service, so both PostgreSQL and SQLite are tested. A local run skips the PostgreSQL
+tests unless `DATABASE_URL` points at a PostgreSQL database.
 
 ## Releases
 Bump `version` in `backend/pyproject.toml` (and `__version__` in `metaforge/__init__.py`), then run

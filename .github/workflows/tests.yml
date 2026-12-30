@@ -16,6 +16,21 @@ jobs:
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        # Throwaway values for a database that exists only for this run.
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: metaforge_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U test -d metaforge_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     defaults:
       run:
         working-directory: backend
@@ -39,6 +54,9 @@ jobs:
         run: uv run --no-sync ruff check src
 
       - name: Run tests
+        # With DATABASE_URL set, this single run covers both PostgreSQL and SQLite tests.
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:5432/metaforge_test
         run: uv run --no-sync pytest
 
   frontend:

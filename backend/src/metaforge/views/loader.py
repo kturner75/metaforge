@@ -25,7 +25,7 @@ class ViewConfigLoader:
         if not self.views_path.exists():
             return
 
-        for yaml_file in self.views_path.glob("*.yaml"):
+        for yaml_file in sorted(self.views_path.glob("*.yaml")):
             with open(yaml_file) as f:
                 data = yaml.safe_load(f)
                 if data and "view" in data:

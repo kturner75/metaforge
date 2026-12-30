@@ -51,8 +51,13 @@ npm test                     # Run tests
 npm run lint                 # Lint
 ```
 
+On every pull request and on pushes to `main`, `.github/workflows/tests.yml` runs two checks:
+`backend` (`uv lock --check`, `uv sync --frozen --extra dev`, `ruff check src`, `pytest`) and
+`frontend` (`npm ci`, `npm test -- --run`, `npm run build`). Tests that need PostgreSQL are skipped there.
+
 ## Releases
-Bump `version` in `backend/pyproject.toml` (and `__version__` in `metaforge/__init__.py`) in a PR.
+Bump `version` in `backend/pyproject.toml` (and `__version__` in `metaforge/__init__.py`), then run
+`uv lock` in `backend/` and commit `backend/uv.lock` with the version bump in a PR.
 When it merges, `.github/workflows/tag-release.yml` pushes the matching `vX.Y.Z` tag, which mfgen
 and Engram pin. No manual tagging.
 

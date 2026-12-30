@@ -143,6 +143,38 @@ class TestViewConfigLoaderLoad:
 
         assert loader.get_config("yaml:nonexistent") is None
 
+    def test_load_all_reads_files_in_sorted_order(self, tmp_path, monkeypatch):
+        """load_all should load YAML files in sorted order regardless of disk order."""
+        views_path = tmp_path / "views"
+        views_path.mkdir()
+
+        for stem in ("zeta-grid", "alpha-grid", "middle-grid"):
+            (views_path / f"{stem}.yaml").write_text(f"""
+view:
+  name: {stem}
+  entityName: Contact
+  pattern: query
+  style: grid
+  data: {{}}
+  styleConfig: {{}}
+""")
+
+        unsorted_files = [
+            views_path / "zeta-grid.yaml",
+            views_path / "middle-grid.yaml",
+            views_path / "alpha-grid.yaml",
+        ]
+        monkeypatch.setattr(Path, "glob", lambda self, pattern: iter(unsorted_files))
+
+        loader = ViewConfigLoader(views_path)
+        loader.load_all()
+
+        assert [c.id for c in loader.list_configs()] == [
+            "yaml:alpha-grid",
+            "yaml:middle-grid",
+            "yaml:zeta-grid",
+        ]
+
 
 class TestViewConfigLoaderEdgeCases:
     """Tests for edge cases."""

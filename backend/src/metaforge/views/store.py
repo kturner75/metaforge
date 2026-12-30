@@ -23,6 +23,25 @@ from metaforge.views.types import (
 )
 
 
+def _created_at_sort_key(value: str | None) -> tuple[Any, ...]:
+    """Return a dialect-neutral sort key for ISO-8601 created_at strings.
+
+    Valid timestamps sort earliest-first by UTC instant; unparseable strings
+    follow lexicographically; missing values sort last.
+    """
+    if not value:
+        return (2,)
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return (1, value)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    else:
+        dt = dt.astimezone(UTC)
+    return (0, dt)
+
+
 class SavedConfigStore:
     """Manages saved view configurations. Dialect-neutral via SQLAlchemy Core."""
 
@@ -260,9 +279,13 @@ class SavedConfigStore:
         role: str | None = None,
         tenant_id: str | None = None,
     ) -> SavedConfig | None:
-        """Resolve a config using precedence: user → role → tenant → global/yaml."""
+        """Resolve a config using precedence: user → role → tenant → global/yaml.
+
+        Within the same precedence, a config without a ``contextFilter`` in its
+        data config beats one with it, then older ``created_at``, then ``id``.
+        """
         with self._engine.connect() as conn:
-            row = conn.execute(
+            rows = conn.execute(
                 text("""
                     SELECT *,
                         CASE
@@ -280,8 +303,6 @@ class SavedConfigStore:
                           OR (owner_type = 'role' AND owner_id = :role)
                           OR (scope = 'global' AND (tenant_id = :tenant_id OR tenant_id IS NULL))
                       )
-                    ORDER BY precedence ASC
-                    LIMIT 1
                 """),
                 {
                     "user_id": user_id,
@@ -290,11 +311,22 @@ class SavedConfigStore:
                     "entity_name": entity_name,
                     "style": style,
                 },
-            ).mappings().fetchone()
+            ).mappings().fetchall()
 
-        if not row:
+        if not rows:
             return None
-        return self._row_to_config(row)
+
+        candidates = [(row["precedence"], self._row_to_config(row)) for row in rows]
+        _, best = min(
+            candidates,
+            key=lambda item: (
+                item[0],
+                bool(item[1].data_config.get("contextFilter")),
+                _created_at_sort_key(item[1].created_at),
+                item[1].id,
+            ),
+        )
+        return best
 
     def upsert_from_yaml(self, config: SavedConfig) -> SavedConfig:
         """Insert or update a YAML-sourced config."""

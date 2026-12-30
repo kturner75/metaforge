@@ -614,6 +614,37 @@ def test_save_with_hooks_whose_commit_fails_leaves_nothing_pending(
     assert stored(api_caller, "Report") == {}
 
 
+@pytest.mark.parametrize("database", ["sqlite"], indirect=True)
+def test_save_with_hooks_that_cant_be_read_back_leaves_nothing_pending(api_caller, after_save):
+    async def hook(ctx):
+        return None
+
+    after_save(hook)
+    connection = api_caller.db.conn
+
+    def no_reading_reports(action, table, *_):
+        denied = action == sqlite3.SQLITE_READ and table == "report"
+        return sqlite3.SQLITE_DENY if denied else sqlite3.SQLITE_OK
+
+    connection.set_authorizer(no_reading_reports)
+    assert api_caller.create("Report", id="R1", name="Q1").broke
+    connection.set_authorizer(None)
+    assert api_caller.create(id="T9", name="Later").data  # another request, which commits
+    assert stored(api_caller, "Report") == {}
+
+    assert api_caller.create("Report", id="R2", name="Q2").data
+    connection.execute(
+        "CREATE TRIGGER garble AFTER UPDATE ON report"
+        " BEGIN UPDATE report SET name = CAST(x'80' AS TEXT) WHERE id = new.id; END"
+    )
+    connection.commit()
+    assert api_caller.update("R2", "Report", name="New").broke
+    assert api_caller.create(id="T10", name="Later").data
+    connection.rollback()
+    names = connection.execute("SELECT CAST(name AS BLOB) FROM report").fetchall()
+    assert [bytes(row[0]) for row in names] == [b"Q2"]
+
+
 def test_save_that_breaks_after_its_write_leaves_nothing_pending(api_caller, after_save):
     async def hook(ctx):
         return "not a hook result"
@@ -859,6 +890,25 @@ def test_delete_stops_when_a_relation_check_fails(caller, database):
     works(caller)
 
 
+def test_delete_stops_when_a_relation_check_needs_a_missing_function(caller, database):
+    """Only a missing table or column means that nothing refers to the team."""
+    sql(
+        caller,
+        database,
+        "ALTER TABLE lease RENAME TO lease_source;;"
+        "INSERT INTO lease_source (id, name, teamId) VALUES ('L1', 'Lease', 'T1');;"
+        "CREATE VIEW lease AS SELECT id, name, teamId FROM lease_source WHERE is_active(name)",
+        "ALTER TABLE lease RENAME TO lease_source;;"
+        "INSERT INTO lease_source (id, name, \"teamId\") VALUES ('L1', 'Lease', 'T1');;"
+        "CREATE FUNCTION is_active(text) RETURNS boolean LANGUAGE plpgsql"
+        " AS $$ BEGIN RETURN not_there($1); END $$;;"
+        'CREATE VIEW lease AS SELECT id, name, "teamId" FROM lease_source WHERE is_active(name)',
+    )
+    assert caller.delete("T1").broke
+    _nothing_deleted(caller)
+    works(caller)
+
+
 @pytest.mark.parametrize("missing", ["table", "column"])
 def test_delete_goes_through_when_nothing_can_refer_to_the_record(caller, missing):
     change = "DROP TABLE lease" if missing == "table" else 'ALTER TABLE lease DROP "teamId"'
@@ -923,6 +973,27 @@ def test_refusal_names_the_field_and_what_it_needs(caller, database):
         filter = where(field, operator, value)
         assert caller.query(filter=filter).refused == expected
         assert caller.aggregate(measures=COUNT, filter=filter).refused == expected
+        works(caller)
+
+
+def test_text_too_long_to_look_for_is_refused(caller, database):
+    """SQLite takes a pattern of 50,000 bytes, with the % signs; PostgreSQL has no such limit."""
+    for field, operator, longest in (
+        ("name", "contains", 49_998),
+        ("name", "startsWith", 49_999),
+        *([("size", "contains", 49_998)] if database == "sqlite" else []),
+    ):
+        for length in (longest, 50_000):
+            filter = where(field, operator, "x" * length)
+            for reply, answer in (
+                (caller.query(filter=filter), []),
+                (caller.aggregate(measures=COUNT, filter=filter), [{"n": 0}]),
+            ):
+                if length == longest or database == "postgresql":
+                    assert reply.data == answer
+                else:
+                    needs = f"Filter operator '{operator}' for field '{field}' needs shorter text"
+                    assert reply.refused == needs
         works(caller)
 
 

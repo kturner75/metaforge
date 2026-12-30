@@ -1,7 +1,7 @@
 """SQLite persistence adapter."""
 
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -39,6 +39,18 @@ _VALUE_ERRORS = (
     OverflowError,
     UnicodeEncodeError,
 )
+
+
+def _is_value_error(exc: Exception) -> bool:
+    return isinstance(exc, _VALUE_ERRORS)
+
+
+def _is_long_pattern(exc: Exception) -> bool:
+    """Whether the text to look for is longer than SQLite's LIKE takes."""
+    return (
+        isinstance(exc, sqlite3.OperationalError)
+        and str(exc) == "LIKE or GLOB pattern too complex"
+    )
 
 
 class SQLiteAdapter:
@@ -97,19 +109,32 @@ class SQLiteAdapter:
         """Say so if the reason a read fails is a value in the filter."""
         try:
             yield
-        except _VALUE_ERRORS:
-            explain_refused_value(
-                entity, filter, str, "?", lambda *test: self._refuses(entity, *test)
-            )
+        except Exception as exc:
+            for same, needs in ((_is_value_error, None), (_is_long_pattern, "shorter text")):
+                if same(exc):
+                    explain_refused_value(
+                        entity,
+                        filter,
+                        str,
+                        "?",
+                        lambda *test: self._refuses(entity, same, *test),
+                        needs,
+                    )
             raise
 
-    def _refuses(self, entity: EntityModel, where: str, values: list[Any]) -> bool:
-        """Whether this condition fails over its value when it is the only one."""
+    def _refuses(
+        self,
+        entity: EntityModel,
+        same: Callable[[Exception], bool],
+        where: str,
+        values: list[Any],
+    ) -> bool:
+        """Whether this condition fails the same way when it is the only one."""
         sql = f"SELECT 1 FROM {self._table_name(entity.name)} WHERE {where} LIMIT 1"
         try:
             self.conn.execute(sql, values).fetchall()
-        except _VALUE_ERRORS:
-            return True
+        except Exception as exc:
+            return same(exc)
         return False
 
     def initialize_entity(self, entity: EntityModel) -> None:
@@ -299,9 +324,8 @@ class SQLiteAdapter:
 
         with self.undo_on_error():
             self.conn.execute(sql, values)
-        # No commit — caller manages transaction
-
-        return self.get(entity, data[pk])
+            # No commit — caller manages transaction
+            return self.get(entity, data[pk])
 
     def update_no_commit(
         self, entity: EntityModel, id: str, data: dict[str, Any]
@@ -334,9 +358,8 @@ class SQLiteAdapter:
 
         with self.undo_on_error():
             self.conn.execute(sql, values)
-        # No commit — caller manages transaction
-
-        return self.get(entity, id)
+            # No commit — caller manages transaction
+            return self.get(entity, id)
 
     def delete_no_commit(self, entity: EntityModel, id: str) -> bool:
         """Delete a record without committing.
@@ -418,7 +441,7 @@ class SQLiteAdapter:
         except sqlite3.OperationalError as exc:
             # No table or column (e.g. a draft that was never created): nothing refers.
             # After any other error nobody knows, so the delete must not go on.
-            if str(exc).startswith("no such"):
+            if str(exc).startswith(("no such table", "no such column")):
                 return []
             raise
         return found

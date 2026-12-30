@@ -271,20 +271,23 @@ def explain_refused_value(
     column: Callable[[str], str],
     placeholder: str,
     refuses: Callable[[str, list[Any]], bool],
+    needs: str | None = None,
 ) -> None:
     """Raise InvalidQueryError if a query failed over a value in the caller's filter.
 
     ``refuses`` runs one condition by itself and tells whether the database can't
-    answer it because of its value. Does nothing when the failure has another
-    cause, or lies in a condition the caller didn't write.
+    answer it because of its value. ``needs`` is what the refused value has to be, for
+    when the failure itself tells; otherwise it follows from the field. Does nothing when
+    the failure has another cause, or lies in a condition the caller didn't write.
     """
     types = {f.name: f.type for f in entity.fields}
     for condition in _callers_conditions(filter):
         name, operator = condition["field"], condition["operator"]
-        needs = _what_it_needs(get_storage_type(types[name]), operator, condition.get("value"))
-        if needs and refuses(*_build_condition(entity, condition, column, placeholder)):
+        storage = get_storage_type(types[name])
+        needed = needs or _what_it_needs(storage, operator, condition.get("value"))
+        if needed and refuses(*_build_condition(entity, condition, column, placeholder)):
             raise InvalidQueryError(
-                f"Filter operator '{operator}' for field '{name}' needs {needs}"
+                f"Filter operator '{operator}' for field '{name}' needs {needed}"
             )
 
 

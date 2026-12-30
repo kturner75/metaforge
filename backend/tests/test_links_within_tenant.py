@@ -248,6 +248,55 @@ def test_a_loop_through_another_tenant_is_just_not_found(tree):
     assert codes(answer) == [(NOT_FOUND, "parentId")]
 
 
+MISMATCH = [("PARENT_OWNER_MISMATCH", "parentId")]
+
+
+@pytest.fixture(params=["tenantId", "description"])
+def owned(request, tree, monkeypatch):
+    """The tree with a stored parent in tenant B, and an owner field both could share.
+
+    The owner is the tenant itself, or a company as well.
+    """
+    tree.owner, tree.outside = request.param, tree.b
+    if tree.owner == "description":
+        link(tree, monkeypatch, "Category", "tenantId", "Tenant")
+        link(tree, monkeypatch, "Category", "description", "Company", "cascade")
+        tree.outside = tree.beta
+    theirs = add(tree, "Category", tree.b, name="Top-secret", description=tree.beta)
+    tree.under = add(tree, "Category", tree.a, name="Under", parentId=theirs, description=tree.acme)
+    return tree
+
+
+def test_an_owner_out_of_reach_never_matches_the_stored_parents(owned):
+    answer = refused_as_missing(owned, "Category", owned.owner, owned.outside, id=owned.under)
+    assert codes(answer) == [*MISMATCH, (NOT_FOUND, owned.owner)]
+
+
+@pytest.mark.parametrize("owned", ["description"], indirect=True)
+def test_an_owner_out_of_reach_never_matches_a_new_parents(owned):
+    """The new parent is the caller's own, with a stored owner in tenant B."""
+    parent = add(owned, "Category", owned.a, name="Mine", description=owned.beta)
+    data = {"name": "New", "parentId": parent}
+    created = refused_as_missing(owned, "Category", "description", owned.beta, data)
+    assert codes(created) == [*MISMATCH, (NOT_FOUND, "description")]
+
+
+def test_a_new_parent_and_owner_out_of_reach_are_both_not_found(owned):
+    for data, id in (({"name": "New"}, None), ({}, owned.ours)):
+        both = {**data, owned.owner: owned.outside, "parentId": owned.theirs}
+        answer = refused_as_missing(owned, "Category", owned.owner, owned.outside, both, id)
+        assert codes(answer) == sorted([(NOT_FOUND, owned.owner), (NOT_FOUND, "parentId")])
+        refused_as_missing(owned, "Category", "parentId", owned.theirs, both, id)
+
+
+@pytest.mark.parametrize("owned", ["description"], indirect=True)
+def test_owners_inside_the_tenant_still_have_to_match(owned):
+    parent = add(owned, "Category", owned.a, name="Mine", description=owned.acme)
+    data = {"name": "New", "parentId": parent}
+    assert codes(save(owned, "Category", {**data, "description": owned.zeta})) == MISMATCH
+    assert saved(save(owned, "Category", {**data, "description": owned.acme}))
+
+
 def test_the_hierarchy_checks_still_work_inside_a_tenant(tree):
     child = saved(save(tree, "Category", {"name": "Child", "parentId": tree.ours}))["id"]
     looped = save(tree, "Category", {"parentId": child}, tree.ours)
@@ -416,6 +465,12 @@ def test_without_a_caller_links_and_names_are_not_limited(nobody):
     assert record["companyId_display"] == "Beta-secret"
     unused = save(nobody, "Contact", {**data, "companyId": uuid.uuid4().hex})
     assert codes(unused) == [(NOT_FOUND, "companyId")]
+
+
+def test_without_a_caller_owners_are_compared_as_stored(owned, nobody):
+    unused = save(nobody, "Category", {owned.owner: uuid.uuid4().hex}, owned.under)
+    assert codes(unused) == [*MISMATCH, (NOT_FOUND, owned.owner)]
+    assert saved(save(nobody, "Category", {owned.owner: owned.outside}, owned.under))
 
 
 def test_without_a_caller_a_global_name_shows(nobody, monkeypatch):

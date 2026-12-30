@@ -714,15 +714,18 @@ class SameOwnerParentValidator(BaseValidator):
         if parent is None:
             return []  # referenceExists reports a missing parent
 
-        if any(ctx.record.get(f) != parent.get(f) for f in self.owner_fields):
-            return [
-                ValidationError(
-                    message=self.message,
-                    code=self.code,
-                    field=self.field,
-                    severity=self.severity,
-                )
-            ]
+        for owner in self.owner_fields:
+            same = ctx.record.get(owner) == parent.get(owner)
+            # A new owner that isn't found is nobody's, even if the parent has it stored
+            if not same or not await _link_in_reach(ctx, query, owner):
+                return [
+                    ValidationError(
+                        message=self.message,
+                        code=self.code,
+                        field=self.field,
+                        severity=self.severity,
+                    )
+                ]
         return []
 
 

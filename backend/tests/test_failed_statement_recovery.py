@@ -30,7 +30,7 @@ from fastmcp import Client
 import metaforge.mcp.server as server_module
 from metaforge.api.app import app
 from metaforge.auth.accounts import create_user_no_commit
-from metaforge.hooks import HookRegistry
+from metaforge.hooks import HookRegistry, HookResult
 from metaforge.metadata.loader import MetadataLoader
 from metaforge.persistence.config import DatabaseConfig, create_adapter
 from metaforge.persistence.filters import InvalidQueryError, with_tenant_filter
@@ -745,6 +745,75 @@ def test_work_from_before_the_hooks_survives_their_failing_request(plans, case):
     plans.db.commit()
     plans.db.rollback()
     assert set(stored(plans, "Report")) == {"R1"}
+
+
+# Requests for a plan that end without saving once their before-hook has waited
+UNSAVED_AFTER_WAITING = {
+    "create aborted": ("POST", "Plan", {"data": {"id": "P3", "name": "Refuse"}}),
+    "update aborted": ("PUT", "Plan/P1", {"data": {"name": "Refuse"}}),
+    "delete aborted": ("DELETE", "Plan/P3", None),
+    "create fails": ("POST", "Plan", {"data": {"id": "P1", "name": "Twice"}}),
+}
+
+
+@pytest.mark.parametrize("case", UNSAVED_AFTER_WAITING)
+def test_save_that_waits_for_its_commit_survives_a_request_that_ends_unsaved(
+    api_caller, after_save, case
+):
+    """The save starts while the other request's before-hook waits, and ends after it."""
+    plan = api_caller.loader.get_entity("Plan")
+    api_caller.db.create(plan, {"id": "P1", "name": "Free"})
+    if case == "delete aborted":
+        api_caller.db.create(plan, {"id": "P3", "name": "Refuse"})
+    method, path, body = UNSAVED_AFTER_WAITING[case]
+
+    async def run():
+        waiting = {"Plan": asyncio.Event(), "Report": asyncio.Event()}
+        carry_on = {"Plan": asyncio.Event(), "Report": asyncio.Event()}
+
+        async def hook(ctx):
+            waiting[ctx.entity_name].set()
+            await asyncio.wait_for(carry_on[ctx.entity_name].wait(), 10)
+            if ctx.record["name"] == "Refuse":
+                return HookResult(abort="refused")
+
+        after_save(hook)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            unsaved = asyncio.create_task(
+                client.request(method, f"/api/entities/{path}", json=body)
+            )
+            await asyncio.wait_for(waiting["Plan"].wait(), 10)
+            report = {"data": {"id": "R1", "name": "Q1"}}
+            save = asyncio.create_task(client.post("/api/entities/Report", json=report))
+            await asyncio.wait_for(waiting["Report"].wait(), 10)
+            carry_on["Plan"].set()
+            refused = await unsaved
+            carry_on["Report"].set()
+            return refused, await save
+
+    refused, saved = _run(run())
+    assert refused.status_code == (500 if case == "create fails" else 422)
+    assert saved.status_code == 201
+    # Another connection sees only what is committed
+    other = create_adapter(DatabaseConfig.from_env())
+    other.connect()
+    try:
+        assert other.get(api_caller.loader.get_entity("Report"), "R1")["name"] == "Q1"
+        assert other.get(plan, "P1")["name"] == "Free"
+    finally:
+        other.close()
+
+    # With no save waiting any more, a before-hook's write is undone again
+    member = api_caller.loader.get_entity("Member")
+
+    async def write_and_refuse(ctx):
+        api_caller.db.create_no_commit(member, {"id": "L1", "name": "Logged"})
+        return HookResult(abort="refused")
+
+    after_save(write_and_refuse)
+    assert api_caller.create("Plan", id="P4", name="New").refused
+    assert set(stored(api_caller, "Member")) == {"M1"}
 
 
 def test_uncommitted_work_is_told_from_reading(adapter):

@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -644,6 +645,10 @@ class UpdateRequest(BaseModel):
     acknowledgeWarnings: str | None = None
 
 
+# How many saves are between their write and their commit, per adapter
+_saves_in_progress: WeakKeyDictionary[PersistenceAdapter, int] = WeakKeyDictionary()
+
+
 @contextmanager
 def _rolled_back_on_error(adapter: PersistenceAdapter) -> Iterator[None]:
     """For the part of a save between its write and its commit.
@@ -651,26 +656,30 @@ def _rolled_back_on_error(adapter: PersistenceAdapter) -> Iterator[None]:
     Its hooks can await, and no savepoint can stay open over that. So an error here
     ends the transaction, as a hook that aborts the save does.
     """
+    _saves_in_progress[adapter] = _saves_in_progress.get(adapter, 0) + 1
     try:
         yield
     except BaseException:  # also a request that is cancelled
         adapter.rollback()
         raise
+    finally:
+        _saves_in_progress[adapter] -= 1
 
 
 @contextmanager
 def _undo_unsaved_hook_writes(adapter: PersistenceAdapter, before_hooks: list) -> Iterator[None]:
-    """From a request's before-hooks to its commit: what they wrote is saved with it or undone.
+    """From a request's before-hooks to its commit: undo what they wrote if it isn't saved.
 
     That holds however the request ends, also with a refusal it returns. After a commit
-    the rollback finds nothing. Work that was there before the hooks is another
-    request's, and can't be told apart from theirs any more, so then nothing is undone.
+    the rollback finds nothing. It would take another request's uncommitted work too, so
+    there is none if such work was there before the hooks, or if another save is waiting
+    for its commit. What the hooks wrote without a commit then stays pending.
     """
     undo = bool(before_hooks) and not adapter.has_uncommitted_work()
     try:
         yield
     finally:
-        if undo:
+        if undo and not _saves_in_progress.get(adapter):
             adapter.rollback()
 
 

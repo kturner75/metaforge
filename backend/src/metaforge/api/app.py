@@ -66,6 +66,7 @@ from metaforge.auth.permissions import (
     unreadable_fields,
     without_primary_key,
 )
+from metaforge.auth.signing_key import get_signing_key, warn_if_signing_key_random
 from metaforge.datasets import (
     DatasetAccessError,
     DatasetError,
@@ -171,7 +172,8 @@ async def lifespan(app: FastAPI):
             draft_db.initialize_entity(entity)
 
     # Initialize validation lifecycle factory
-    secret_key = os.environ.get("METAFORGE_SECRET_KEY", "dev-secret-key-change-in-production")
+    secret_key = get_signing_key()
+    warn_if_signing_key_random()
     lifecycle_factory = EntityLifecycleFactory(db, metadata_loader, secret_key)
     draft_lifecycle_factory = EntityLifecycleFactory(draft_db, metadata_loader, secret_key)
     acknowledgment_service = WarningAcknowledgmentService(secret_key)
@@ -485,9 +487,7 @@ async def reload_metadata_endpoint() -> dict[str, Any]:
     ):
         raise HTTPException(500, "Services not initialized")
 
-    secret_key = os.environ.get(
-        "METAFORGE_SECRET_KEY", "dev-secret-key-change-in-production"
-    )
+    secret_key = get_signing_key()
 
     # 1. Reload entity definitions
     metadata_loader.reload()
@@ -557,7 +557,7 @@ def _sync_reload_metadata() -> None:
     if not metadata_loader or not db or not draft_db or not view_loader or not screen_loader or not config_store:
         return
 
-    secret_key = os.environ.get("METAFORGE_SECRET_KEY", "dev-secret-key-change-in-production")
+    secret_key = get_signing_key()
 
     metadata_loader.reload()
 

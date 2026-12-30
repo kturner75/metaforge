@@ -105,6 +105,27 @@ curl -s -X POST http://localhost:8000/api/auth/login \
 
 ---
 
+## Signing Key
+
+`METAFORGE_SECRET_KEY` signs the sign-in tokens (access and refresh), the password reset tokens, and the tokens that confirm a warning when a record is saved. Anyone who knows the key can sign in as anyone, so keep it out of the repository and the logs.
+
+Make a value once and set it in the environment of the server:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Without it (missing, blank, or one of the public defaults of earlier versions) each server process makes its own random key when it starts and logs a warning. That is fine for local development, with two effects:
+
+- After a restart, people sign in again, and open reset links and warning confirmations stop working. `uvicorn --reload` restarts the server on every code change. A metadata reload keeps the key.
+- Processes don't accept each other's tokens.
+
+Set it to the same value on every process when the server is shared or deployed, runs with more than one worker (`uvicorn --workers`), or should keep people signed in across restarts and `--reload`. Changing the value signs everyone out.
+
+The MCP server reads the same setting. It has no sign-in and uses the key only to confirm warnings, so a random key there means confirming again after a restart. For local use it doesn't need the API's value, since each server confirms the warnings it gave itself. An MCP client may not pass your shell's environment on: set the value where the client's configuration lists the server's environment (`env` in Claude Desktop). The warning goes to stderr, never to the MCP output.
+
+---
+
 ## Password Reset
 
 MetaForge creates reset tokens but sends no email. The host app registers one sender before the server starts, in the module that provides `app`:

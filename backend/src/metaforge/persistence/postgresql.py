@@ -44,6 +44,7 @@ from metaforge.persistence.filters import (
     check_measure,
     check_query,
     quote_identifier,
+    with_tenant_filter,
 )
 from metaforge.persistence.sequences import SequenceService
 
@@ -682,8 +683,9 @@ class PostgreSQLAdapter:
         records: list[dict[str, Any]],
         entity: EntityModel,
         metadata_loader: Any,
+        tenant_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Hydrate relation fields with display values."""
+        """Hydrate relation fields with display values the caller's tenant can reach."""
         if not records:
             return records
 
@@ -711,7 +713,7 @@ class PostgreSQLAdapter:
 
             display_field = field.relation.display_field
             related_records = self._lookup_display_values(
-                related_entity, ids, display_field
+                related_entity, ids, display_field, tenant_id
             )
 
             display_map = {
@@ -734,6 +736,7 @@ class PostgreSQLAdapter:
         entity: EntityModel,
         ids: list[str],
         display_field: str,
+        tenant_id: str | None,
     ) -> list[dict[str, Any]]:
         """Lookup display values for a list of IDs."""
         if not self.conn or not ids:
@@ -742,15 +745,19 @@ class PostgreSQLAdapter:
         table_name = self._table_name(entity.name)
         pk = entity.primary_key
 
+        # Only records the caller's tenant can reach, as in a list of them
+        reach, values = build_where(entity, with_tenant_filter(entity, tenant_id, None), _col, "%s")
+        where = f"{reach} AND" if reach else " WHERE"
+
         placeholders = ", ".join(["%s" for _ in ids])
         sql = (
             f"SELECT {_col(pk)} AS {_col('id')},"
             f" {_col(display_field)} AS {_col('_display')}"
-            f" FROM {table_name} WHERE {_col(pk)} IN ({placeholders})"
+            f" FROM {table_name}{where} {_col(pk)} IN ({placeholders})"
         )
 
         try:
-            cursor = self.conn.execute(sql, ids)
+            cursor = self.conn.execute(sql, [*values, *ids])
             return [dict(row) for row in cursor.fetchall()]
         except Exception:
             return []

@@ -872,7 +872,8 @@ async def get_entity(entity: str, id: str, http_request: Request) -> dict[str, A
             raise HTTPException(404, "Record not found")
 
     # Hydrate relation display values, then apply field read policy
-    hydrated = active_db.hydrate_relations([result], entity_model, metadata_loader)
+    tenant_id = user_context.tenant_id if user_context else None
+    hydrated = active_db.hydrate_relations([result], entity_model, metadata_loader, tenant_id)
     record = hydrated[0] if hydrated else result
     return {"data": apply_field_read_policy(record, entity_model, user_context, metadata_loader)}
 
@@ -1266,7 +1267,7 @@ async def query_entity(entity: str, query: QueryRequest, http_request: Request) 
         raise HTTPException(400, str(e)) from e
 
     # Hydrate relation display values, then apply field read policy to each row
-    rows = active_db.hydrate_relations(result["data"], entity_model, metadata_loader)
+    rows = active_db.hydrate_relations(result["data"], entity_model, metadata_loader, tenant_id)
     result["data"] = readable_rows(rows, query.fields, entity_model, user_context, metadata_loader)
 
     return result

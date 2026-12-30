@@ -31,6 +31,7 @@ from metaforge.validation.types import (
     QueryService,
     Severity,
     UserContext,
+    ValidationContext,
     ValidatorDefinition,
 )
 from metaforge.validation.validators.field_constraints import (
@@ -290,6 +291,43 @@ class AdapterQueryService:
         """Count records matching the filter."""
         results = await self.query(entity, filter, tenant_id)
         return len(results)
+
+    async def link_in_reach(
+        self,
+        ctx: ValidationContext,
+        field: str,
+        entity: str | None = None,
+        key: str = "id",
+    ) -> bool:
+        """Whether the record a link names is one the caller's tenant can reach.
+
+        Reach is the rule lists follow, with_tenant_filter(). Only a new or changed
+        link is held to it, so a record can still be edited around a link stored
+        earlier. Without a caller there is no tenant to check.
+
+        Args:
+            entity: What the field links to; from the metadata if not given, where
+                a field that isn't a relation is always in reach
+            key: The linked entity's field that holds the link's value
+        """
+        from metaforge.persistence.filters import with_tenant_filter
+
+        value = ctx.record.get(field)
+        stored = ctx.original_record.get(field) if ctx.original_record else None
+        if value is None or value == stored:
+            return True
+        if ctx.user_context is None or ctx.operation == Operation.DELETE:
+            return True
+        if entity is None:
+            saved = self.metadata_loader.get_entity(ctx.entity_name)
+            relations = {f.name: f.relation.entity for f in saved.fields if f.relation}
+            entity = relations.get(field)
+        linked = self.metadata_loader.get_entity(entity) if entity else None
+        if linked is None:
+            return True
+        named = {"conditions": [{"field": key, "operator": "eq", "value": value}]}
+        reach = with_tenant_filter(linked, ctx.user_context.tenant_id, named)
+        return bool(self.adapter.query(linked, filter=reach, limit=1)["data"])
 
     def _convert_filter(
         self,

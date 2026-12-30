@@ -47,6 +47,7 @@ from metaforge.persistence.filters import (
     check_query,
     explain_refused_value,
     quote_identifier,
+    stored_value,
     with_tenant_filter,
 )
 from metaforge.persistence.sequences import SequenceService
@@ -271,10 +272,10 @@ class PostgreSQLAdapter:
             data.setdefault("updatedAt", now)
 
         # Build INSERT with quoted column names
-        field_names = [f.name for f in entity.fields if f.name in data]
-        quoted_cols = ", ".join(_col(n) for n in field_names)
-        placeholders = ", ".join("%s" for _ in field_names)
-        values = [data[f] for f in field_names]
+        fields = [f for f in entity.fields if f.name in data]
+        quoted_cols = ", ".join(_col(f.name) for f in fields)
+        placeholders = ", ".join("%s" for _ in fields)
+        values = [stored_value(f.type, data[f.name]) for f in fields]
 
         table_name = self._table_name(entity.name)
         sql = f"INSERT INTO {table_name} ({quoted_cols}) VALUES ({placeholders})"
@@ -309,15 +310,15 @@ class PostgreSQLAdapter:
             data["updatedAt"] = datetime.utcnow().isoformat()
 
         updatable = [
-            f.name for f in entity.fields
+            f for f in entity.fields
             if f.name in data and not f.primary_key
         ]
 
         if not updatable:
             return self.get(entity, id)
 
-        set_clause = ", ".join([f"{_col(f)} = %s" for f in updatable])
-        values = [data[f] for f in updatable]
+        set_clause = ", ".join([f"{_col(f.name)} = %s" for f in updatable])
+        values = [stored_value(f.type, data[f.name]) for f in updatable]
         values.append(id)
 
         table_name = self._table_name(entity.name)
@@ -379,10 +380,10 @@ class PostgreSQLAdapter:
         if "updatedAt" in [f.name for f in entity.fields]:
             data.setdefault("updatedAt", now)
 
-        field_names = [f.name for f in entity.fields if f.name in data]
-        quoted_cols = ", ".join(_col(n) for n in field_names)
-        placeholders = ", ".join("%s" for _ in field_names)
-        values = [data[f] for f in field_names]
+        fields = [f for f in entity.fields if f.name in data]
+        quoted_cols = ", ".join(_col(f.name) for f in fields)
+        placeholders = ", ".join("%s" for _ in fields)
+        values = [stored_value(f.type, data[f.name]) for f in fields]
 
         table_name = self._table_name(entity.name)
         sql = f"INSERT INTO {table_name} ({quoted_cols}) VALUES ({placeholders})"
@@ -403,15 +404,15 @@ class PostgreSQLAdapter:
             data["updatedAt"] = datetime.utcnow().isoformat()
 
         updatable = [
-            f.name for f in entity.fields
+            f for f in entity.fields
             if f.name in data and not f.primary_key
         ]
 
         if not updatable:
             return self.get(entity, id)
 
-        set_clause = ", ".join([f"{_col(f)} = %s" for f in updatable])
-        values = [data[f] for f in updatable]
+        set_clause = ", ".join([f"{_col(f.name)} = %s" for f in updatable])
+        values = [stored_value(f.type, data[f.name]) for f in updatable]
         values.append(id)
 
         table_name = self._table_name(entity.name)

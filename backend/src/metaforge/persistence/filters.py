@@ -30,6 +30,24 @@ from metaforge.core.types import get_storage_type
 from metaforge.metadata.loader import EntityModel, account_entity, is_tenant_filtered
 
 _COMPARISONS = {"eq": "=", "neq": "!=", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+_BOOLEAN_TYPES = ("boolean", "checkbox")
+
+
+def stored_value(field_type: str | None, value: Any) -> Any:
+    """What the database stores for ``value`` in a field of ``field_type``.
+
+    Boolean and checkbox fields are stored in INTEGER columns as 1 or 0.
+    """
+    if field_type not in _BOOLEAN_TYPES:
+        return value
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str):
+        if value == "true":
+            return 1
+        if value == "false":
+            return 0
+    return value
 
 
 class InvalidQueryError(ValueError):
@@ -221,11 +239,12 @@ def _build_condition(
         )
     value = condition.get("value")
     field = column(name)
+    field_type = next((f.type for f in entity.fields if f.name == name), None)
 
     if operator == "neq" and value is not None:  # a missing value isn't that value (MF-053)
-        return f"({field} != {placeholder} OR {field} IS NULL)", [value]
+        return f"({field} != {placeholder} OR {field} IS NULL)", [stored_value(field_type, value)]
     if operator in _COMPARISONS:
-        return f"{field} {_COMPARISONS[operator]} {placeholder}", [value]
+        return f"{field} {_COMPARISONS[operator]} {placeholder}", [stored_value(field_type, value)]
     if operator == "contains":
         return f"{field} LIKE {placeholder}", [f"%{value}%"]
     if operator == "startsWith":
@@ -244,16 +263,17 @@ def _build_condition(
         expected = "a list of values"
     if not valid:
         raise InvalidQueryError(f"Filter operator '{operator}' for field '{name}' needs {expected}")
+    items = [stored_value(field_type, item) for item in value]
     if operator == "between":
-        return f"{field} BETWEEN {placeholder} AND {placeholder}", list(value)
-    if not value:  # PostgreSQL has no empty IN (); nothing is in an empty list
+        return f"{field} BETWEEN {placeholder} AND {placeholder}", items
+    if not items:  # PostgreSQL has no empty IN (); nothing is in an empty list
         return ("1 = 0" if operator == "in" else "1 = 1"), []
-    marks = ", ".join(placeholder for _ in value)
+    marks = ", ".join(placeholder for _ in items)
     if operator == "in":
-        return f"{field} IN ({marks})", list(value)
-    if any(item is None for item in value):  # matches nothing, as before
-        return f"{field} NOT IN ({marks})", list(value)
-    return f"({field} NOT IN ({marks}) OR {field} IS NULL)", list(value)
+        return f"{field} IN ({marks})", items
+    if any(item is None for item in items):  # matches nothing, as before
+        return f"{field} NOT IN ({marks})", items
+    return f"({field} NOT IN ({marks}) OR {field} IS NULL)", items
 
 
 # ---------------------------------------------------------------------------
@@ -319,9 +339,11 @@ def _one_value(storage: str, value: Any) -> str | None:
         if not isinstance(value, str):
             return "text"
         return None if storable_text(value) else "text without NUL or other invalid characters"
+    if storage == "INTEGER":
+        value = stored_value("boolean", value)
     if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 2**63:
         return None
-    return "1 or 0" if storage == "INTEGER" else "a number the database can store"
+    return "true or false" if storage == "INTEGER" else "a number the database can store"
 
 
 def storable_text(text: str) -> bool:

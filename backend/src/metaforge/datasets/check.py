@@ -96,9 +96,12 @@ class BoundDataset:
 # ---------------------------------------------------------------------------
 
 
-def check_dataset_structure(dataset: DatasetDefinition) -> None:
-    """What can be wrong with a dataset whatever the model says."""
-    checker = _Checker.for_dataset(dataset)
+def check_dataset_structure(dataset: DatasetDefinition, *, source: str = "") -> None:
+    """What can be wrong with a dataset whatever the model says.
+
+    ``source`` says where the definition is from, for the error.
+    """
+    checker = _Checker.for_dataset(dataset, source=source)
     groups = [dataset.filter, *(include.filter for include in dataset.include)]
     checker.check_parameters(dataset.parameters, [g for g in groups if g is not None])
     for selection in (dataset, *dataset.include):
@@ -112,9 +115,9 @@ def check_dataset_structure(dataset: DatasetDefinition) -> None:
         seen.add(include.entity)
 
 
-def check_filter_structure(definition: FilterDefinition) -> None:
+def check_filter_structure(definition: FilterDefinition, *, source: str = "") -> None:
     """What can be wrong with a saved filter whatever the model says."""
-    checker = _Checker(f"filter '{definition.name}'")
+    checker = _Checker(f"filter '{definition.name}'{source}")
     checker.check_parameters(definition.parameters, [definition.filter])
 
 
@@ -196,8 +199,10 @@ class _Checker:
         self.uses: dict[str, list[ParameterUse]] = {}
 
     @classmethod
-    def for_dataset(cls, dataset: DatasetDefinition, model: Model | None = None) -> _Checker:
-        return cls(f"dataset '{dataset.name}'", dataset=dataset.name, model=model)
+    def for_dataset(
+        cls, dataset: DatasetDefinition, model: Model | None = None, *, source: str = ""
+    ) -> _Checker:
+        return cls(f"dataset '{dataset.name}'{source}", dataset=dataset.name, model=model)
 
     def error(self, message: str, field: str | None = None) -> DatasetDefinitionError:
         return DatasetDefinitionError(f"{self.label}: {message}", dataset=self.dataset, field=field)

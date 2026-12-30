@@ -649,3 +649,51 @@ def test_sample_views_name_only_real_fields():
         checked += 1
     adapter.close()
     assert checked >= 10
+
+
+class TestRecordsWithoutAValue:
+    """Null matches neq and notIn, and no other comparison (MF-053)."""
+
+    @pytest.fixture
+    def no_status(self, signed_in):
+        """The caller, while Bell has no status."""
+        caller, db = signed_in
+        loader = MetadataLoader(BACKEND_DIR.parent / "metadata")
+        loader.load_all()
+        contact = loader.get_entity("Contact")
+        [bell] = caller.query(filter=group("and", cond("lastName", "eq", "Bell"))).data
+        db.update(contact, bell["id"], {"status": None})
+        yield caller
+        db.rollback()
+        db.update(contact, bell["id"], {"status": bell["status"]})
+
+    @pytest.mark.parametrize(
+        "operator, value, expected",
+        [
+            ("neq", "active", ["Bell", "Cole"]),
+            ("notIn", ["active"], ["Bell", "Cole"]),
+            ("notIn", ["active", "inactive"], ["Bell"]),
+            ("notIn", [], ["Ames", "Bell", "Cole"]),
+            # Comparing with null still matches nothing: that is what isNull is for
+            ("neq", None, []),
+            ("notIn", ["active", None], []),
+            ("notIn", [None], []),
+            ("eq", "active", ["Ames"]),
+            ("eq", None, []),
+            ("in", ["active", None], ["Ames"]),
+            ("gt", "a", ["Ames", "Cole"]),
+            ("contains", "active", ["Ames", "Cole"]),
+            ("isNull", None, ["Bell"]),
+            ("isNotNull", None, ["Ames", "Cole"]),
+        ],
+    )
+    def test_query_and_aggregate(self, no_status, operator, value, expected):
+        filter = group("and", cond("status", operator, value))
+        assert last_names(no_status.query(filter=filter)) == expected
+        counted = no_status.aggregate(measures=COUNT, filter=filter).data
+        assert sum(row["count"] for row in counted) == len(expected)
+
+    def test_inside_a_group(self, no_status):
+        """The added test stays inside its own condition."""
+        inner = [cond("status", "neq", "active"), cond("lastName", "eq", "Cole")]
+        assert last_names(no_status.query(filter=group("and", *inner))) == ["Cole"]

@@ -1,7 +1,7 @@
 # Shared dataset cases
 
 What a dataset must return, as data. Every way of running a dataset (in memory
-now, database queries later) must pass the same files unchanged, so nothing in
+and as a query on SQLite and PostgreSQL) must pass the same files unchanged, so nothing in
 them is about Python, memory or SQL.
 
 Each file holds a `model`, the `records` and the caller's `access`, then a list

@@ -12,35 +12,16 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from metaforge.datasets.check import (
-    BoundCondition,
-    BoundDataset,
-    BoundField,
-    BoundGroup,
-    BoundSelection,
-    Model,
-    check_dataset,
-    fill_parameters,
-    iter_conditions,
-)
+from metaforge.datasets.check import BoundField, BoundGroup, Model
+from metaforge.datasets.plan import PlannedSelection, plan_run
 from metaforge.datasets.types import (
-    DatasetAccessError,
     DatasetDefinition,
-    DatasetParameterError,
     DatasetRecordError,
     DatasetResult,
     DatasetRow,
-    LeftOut,
     ReadAccess,
 )
-from metaforge.datasets.values import (
-    is_empty,
-    matches,
-    operand_shape,
-    read_key,
-    read_operand,
-    read_stored,
-)
+from metaforge.datasets.values import is_empty, matches, read_key, read_stored
 from metaforge.metadata.loader import EntityModel
 
 Record = Mapping[str, Any]
@@ -75,24 +56,10 @@ def run_dataset(
         DatasetRecordError: Records are missing, or a value that a condition or
             link reads isn't of its field's type.
     """
-    if not isinstance(dataset, DatasetDefinition):
-        raise TypeError("run_dataset needs a DatasetDefinition; is the dataset's name right?")
-    bound = check_dataset(dataset, model)
-    if not isinstance(access, ReadAccess):
-        raise DatasetAccessError(
-            f"dataset '{dataset.name}': state the caller's access with a ReadAccess",
-            dataset=dataset.name,
-        )
-    includes = _check_access(dataset, bound, access)
-    values = _parameter_values(dataset, bound, parameters)
-    left_out: dict[LeftOut, None] = {}  # a set that keeps its order
-
-    run = _Run(dataset.name, records, values, access, left_out)
-    root = run.prepare(bound.root)
-    children = [run.prepare(include) for include in includes]
-    for include in bound.includes:
-        if not access.can_read(include.entity.name):
-            left_out[LeftOut(include.entity.name)] = None
+    plan = plan_run(dataset, model=model, access=access, parameters=parameters)
+    run = _Run(dataset.name, records, access)
+    root = run.prepare(plan.root)
+    children = [run.prepare(include) for include in plan.includes]
 
     rows = []
     for position, record in enumerate(root.records):
@@ -110,96 +77,10 @@ def run_dataset(
     return DatasetResult(
         dataset=dataset.name,
         version=dataset.version,
-        parameters=copy.deepcopy(values),
+        parameters=copy.deepcopy(plan.parameters),
         rows=rows,
-        left_out=list(left_out),
+        left_out=plan.left_out,
     )
-
-
-# ---------------------------------------------------------------------------
-# Before any record is read
-# ---------------------------------------------------------------------------
-
-
-def _unreadable(field: BoundField, access: ReadAccess) -> list[LeftOut]:
-    """The parts of a field or path the caller may not read."""
-    parts = [(field.parent or field.entity, field.field)]
-    if field.link:
-        parts.insert(0, (field.entity, field.link))
-    return [
-        LeftOut(entity.name, part.name)
-        for entity, part in parts
-        if not access.can_read(entity.name, part.name)
-    ]
-
-
-def _check_access(
-    dataset: DatasetDefinition, bound: BoundDataset, access: ReadAccess
-) -> list[BoundSelection]:
-    """Refuse what would show more than the caller may read; return the readable includes."""
-
-    def refuse(message: str, field: str | None = None) -> DatasetAccessError:
-        return DatasetAccessError(
-            f"dataset '{dataset.name}': {message}", dataset=dataset.name, field=field
-        )
-
-    if not access.can_read(bound.root.entity.name):
-        raise refuse(f"the caller may not read {bound.root.entity.name}")
-    includes = [i for i in bound.includes if access.can_read(i.entity.name)]
-    for selection in (bound.root, *includes):
-        name = selection.entity.name
-        if selection.link and not access.can_read(name, selection.link.name):
-            raise refuse(
-                f"{name} is included through field '{selection.link.name}', "
-                "which the caller may not read",
-                selection.link.name,
-            )
-        for condition in iter_conditions(selection.filter):
-            if _unreadable(condition.field, access):
-                raise refuse(
-                    f"the filter uses field '{condition.field.path}' of {name}, "
-                    "which the caller may not read",
-                    condition.field.path,
-                )
-    return includes
-
-
-def _parameter_values(
-    dataset: DatasetDefinition, bound: BoundDataset, given: Mapping[str, Any] | None
-) -> dict[str, Any]:
-    """The value of each parameter, checked against every field it is compared with."""
-    given = {} if given is None else given
-
-    def refuse(message: str, field: str | None = None) -> DatasetParameterError:
-        return DatasetParameterError(
-            f"dataset '{dataset.name}': {message}", dataset=dataset.name, field=field
-        )
-
-    declared = {parameter.name for parameter in dataset.parameters}
-    for name in given:
-        if name not in declared:
-            raise refuse(f"has no parameter '{name}'")
-    values: dict[str, Any] = {}
-    for parameter in dataset.parameters:
-        value = given.get(parameter.name)
-        if is_empty(value):
-            value = parameter.default
-        uses = bound.parameter_uses[parameter.name]
-        if is_empty(value):
-            path = uses[0].field.path
-            raise refuse(
-                f"parameter '{parameter.name}' needs a value (compared with field '{path}')", path
-            )
-        for use in uses:
-            try:
-                read_operand(use.field.field, use.shape, value)
-            except ValueError as exc:
-                path = use.field.path
-                raise refuse(
-                    f"parameter '{parameter.name}' doesn't fit: field '{path}' {exc}", path
-                ) from exc
-        values[parameter.name] = list(value) if isinstance(value, tuple) else value
-    return values
 
 
 # ---------------------------------------------------------------------------
@@ -224,15 +105,11 @@ class _Run:
         self,
         name: str,
         records: Mapping[str, Iterable[Record]],
-        parameters: dict[str, Any],
         access: ReadAccess,
-        left_out: dict[LeftOut, None],
     ):
         self.name = name
         self.passed = records
-        self.parameters = parameters
         self.access = access
-        self.left_out = left_out
         self.records: dict[str, list[Record]] = {}
         self.parents: dict[str, dict[str, tuple[int, Record]]] = {}
 
@@ -241,43 +118,26 @@ class _Run:
             f"dataset '{self.name}': {message}", dataset=self.name, field=field
         )
 
-    def prepare(self, bound: BoundSelection) -> _Selection:
-        """Settle what one selection returns and index the records it needs."""
-        fields = []
-        for item in bound.fields:
-            unreadable = _unreadable(item, self.access)
-            self.left_out.update(dict.fromkeys(unreadable))
-            if not unreadable:
-                fields.append(item)
-        entity = bound.entity
-        if not self.access.can_read(entity.name, entity.primary_key):
-            self.left_out[LeftOut(entity.name, entity.primary_key)] = None
-
-        conditions = list(iter_conditions(bound.filter))
-        for item in (*fields, *(condition.field for condition in conditions)):
+    def prepare(self, planned: PlannedSelection) -> _Selection:
+        """Index the records one selection needs."""
+        for item in (*planned.fields, *(c.field for c in planned.conditions())):
             if item.parent:
                 self.index_parents(item.parent)
+        entity = planned.entity
         selection = _Selection(
             entity=entity,
             records=self.get_records(entity),
-            fields=fields,
-            filter=bound.filter,
-            operands={id(c): self.operand(c) for c in conditions},
+            fields=planned.fields,
+            filter=planned.filter,
+            operands=planned.operands,
             by_parent={},
         )
-        if bound.link:
+        if planned.link:
             for position, record in enumerate(selection.records):
-                key = self.key(entity, position, record, bound.link.name)
+                key = self.key(entity, position, record, planned.link.name)
                 if key is not None:
                     selection.by_parent.setdefault(key, []).append((position, record))
         return selection
-
-    def operand(self, condition: BoundCondition) -> Any:
-        shape = operand_shape(condition.operator)
-        if shape == "none":
-            return None
-        value = fill_parameters(condition.value, self.parameters)
-        return read_operand(condition.field.field, shape, value)
 
     def get_records(self, entity: EntityModel) -> list[Record]:
         if entity.name not in self.records:

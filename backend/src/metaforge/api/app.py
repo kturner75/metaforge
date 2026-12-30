@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -55,6 +55,7 @@ from metaforge.auth.accounts import (
     find_record,
     shared_account_error,
 )
+from metaforge.auth.datasets import DatasetNotFoundError, DatasetReader
 from metaforge.auth.endpoints import create_auth_router
 from metaforge.auth.password_reset import warn_if_reset_undeliverable
 from metaforge.auth.permissions import (
@@ -64,6 +65,12 @@ from metaforge.auth.permissions import (
     readable_selection,
     unreadable_fields,
     without_primary_key,
+)
+from metaforge.datasets import (
+    DatasetAccessError,
+    DatasetError,
+    DatasetLoader,
+    DatasetParameterError,
 )
 from metaforge.views import SavedConfigStore, ViewConfigLoader
 from metaforge.views.endpoints import create_views_router
@@ -86,6 +93,7 @@ password_service: PasswordService | None = None
 config_store: SavedConfigStore | None = None
 view_loader: ViewConfigLoader | None = None
 layout_loader: LayoutLoader | None = None
+dataset_loader: DatasetLoader | None = None
 screen_loader: ScreenConfigLoader | None = None
 hook_service: HookService | None = None
 sandbox_service: SandboxService | None = None
@@ -97,7 +105,7 @@ async def lifespan(app: FastAPI):
     """Initialize on startup, cleanup on shutdown."""
     global metadata_loader, db, draft_db, lifecycle_factory, draft_lifecycle_factory
     global acknowledgment_service, jwt_service, password_service, config_store
-    global view_loader, layout_loader, screen_loader, hook_service
+    global view_loader, layout_loader, dataset_loader, screen_loader, hook_service
     global sandbox_service, fake_data_service
 
     # Register validation functions, validators, and hooks
@@ -185,6 +193,10 @@ async def lifespan(app: FastAPI):
     # Initialize file-layout system (MF-020): load layouts, no HTTP surface yet
     layout_loader = LayoutLoader(metadata_path / "layouts")
     layout_loader.load_all()
+
+    # Initialize datasets and saved filters (MF-053); a broken file is logged, not fatal
+    dataset_loader = DatasetLoader(metadata_path, model=metadata_loader, keep_valid=True)
+    dataset_loader.load_all()
 
     # Initialize screen configuration system
     screen_loader = ScreenConfigLoader(metadata_path / "screens")
@@ -455,10 +467,11 @@ async def reload_metadata_endpoint() -> dict[str, Any]:
     """Reload all metadata from disk without restarting the server.
 
     Re-scans metadata/entities/, metadata/drafts/, metadata/views/,
-    metadata/layouts/, and metadata/screens/ directories.  New entity tables
-    are created via ``CREATE TABLE IF NOT EXISTS``; existing tables are left
-    intact.  Returns counts of the reloaded entities, view configs, file
-    layouts, and screens.
+    metadata/layouts/, metadata/datasets/, metadata/filters/, and
+    metadata/screens/ directories.  New entity tables are created via
+    ``CREATE TABLE IF NOT EXISTS``; existing tables are left intact.  Returns
+    counts of the reloaded entities, view configs, file layouts, datasets, and
+    screens.
     """
     global lifecycle_factory, draft_lifecycle_factory
 
@@ -505,7 +518,13 @@ async def reload_metadata_endpoint() -> dict[str, Any]:
         layout_loader.reload()
         layout_count = len(layout_loader.list_layouts())
 
-    # 6. Reload screen configs
+    # 6. Reload datasets and saved filters (MF-053)
+    dataset_count = 0
+    if dataset_loader:
+        dataset_loader.reload()
+        dataset_count = len(dataset_loader.list_datasets())
+
+    # 7. Reload screen configs
     screen_loader.reload()
     screen_count = len(screen_loader.list_screens())
 
@@ -514,6 +533,7 @@ async def reload_metadata_endpoint() -> dict[str, Any]:
         "entities": entity_count,
         "views": view_count,
         "layouts": layout_count,
+        "datasets": dataset_count,
         "screens": screen_count,
     }
 
@@ -555,6 +575,9 @@ def _sync_reload_metadata() -> None:
     view_loader.reload()
     for cfg in view_loader.list_configs():
         config_store.upsert_from_yaml(cfg)
+
+    if dataset_loader:
+        dataset_loader.reload()
 
     screen_loader.reload()
 
@@ -1303,3 +1326,55 @@ async def aggregate_entity(
         raise HTTPException(400, str(e))
 
     return result
+
+
+# --- Dataset Endpoints (MF-053) ---
+
+
+def _dataset_reader(http_request: Request) -> DatasetReader:
+    """The datasets as the signed-in caller sees them."""
+    if not metadata_loader or not dataset_loader:
+        raise HTTPException(500, "Not initialized")
+    user_context = get_user_context(http_request)
+
+    def can_read(entity_model: EntityModel) -> bool:
+        allowed, _ = can_access_entity(
+            entity_model.name,
+            entity_model.scope,
+            "read",
+            user_context,
+            auth_required=jwt_service is not None,
+            entity_model=entity_model,
+        )
+        return allowed
+
+    return DatasetReader(
+        dataset_loader, metadata_loader, user_context, can_read, _resolve_adapter
+    )
+
+
+@app.get("/api/datasets", dependencies=[Depends(require_login_when_auth_enabled)])
+async def list_datasets(http_request: Request) -> dict[str, Any]:
+    """List the datasets whose own entity the caller can read."""
+    return _dataset_reader(http_request).list()
+
+
+@app.post("/api/datasets/{name}/run", dependencies=[Depends(require_login_when_auth_enabled)])
+async def run_dataset(
+    name: str, http_request: Request, body: Any = Body(default=None)
+) -> dict[str, Any]:
+    """Run a dataset for the caller.
+
+    The body is ``{"parameters": {...}, "limit": 25, "offset": 0}``, and each key can
+    be left out. A null limit returns every record.
+    """
+    try:
+        return _dataset_reader(http_request).run(name, body)
+    except DatasetNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+    except DatasetAccessError as e:
+        raise HTTPException(403, str(e)) from e
+    except DatasetParameterError as e:
+        raise HTTPException(400, str(e)) from e
+    except DatasetError as e:  # the definition, or a stored value it can't read
+        raise HTTPException(422, str(e)) from e

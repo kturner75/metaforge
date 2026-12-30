@@ -1,8 +1,12 @@
 """PersistenceAdapter Protocol — shared interface for all database adapters."""
 
+from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
+from metaforge.datasets import DatasetDefinition, ReadAccess
+from metaforge.datasets.check import Model
 from metaforge.metadata.loader import EntityModel
+from metaforge.persistence.datasets import DatasetPage
 
 
 @runtime_checkable
@@ -57,6 +61,18 @@ class PersistenceAdapter(Protocol):
         filter: dict | None = None,
         date_trunc: dict[str, str] | None = None,
     ) -> dict[str, Any]: ...
+
+    def run_dataset(
+        self,
+        dataset: DatasetDefinition,
+        *,
+        model: Model,
+        access: ReadAccess,
+        tenant_id: str | None,
+        parameters: Mapping[str, Any] | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> DatasetPage: ...
 
     def hydrate_relations(
         self,

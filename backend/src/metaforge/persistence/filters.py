@@ -15,6 +15,9 @@ A filter is a group, and a group can hold other groups::
 
 ``operator`` defaults to ``and``. No filter, ``{}`` and an empty group all mean
 "no condition".
+
+A record without a value matches ``neq`` and ``notIn``, and no other comparison
+(MF-ADR-0022). Only null counts as "without" here; datasets also count blank text.
 """
 
 from __future__ import annotations
@@ -218,6 +221,8 @@ def _build_condition(
     value = condition.get("value")
     field = column(name)
 
+    if operator == "neq" and value is not None:  # a missing value isn't that value (MF-053)
+        return f"({field} != {placeholder} OR {field} IS NULL)", [value]
     if operator in _COMPARISONS:
         return f"{field} {_COMPARISONS[operator]} {placeholder}", [value]
     if operator == "contains":
@@ -243,4 +248,8 @@ def _build_condition(
     if not value:  # PostgreSQL has no empty IN (); nothing is in an empty list
         return ("1 = 0" if operator == "in" else "1 = 1"), []
     marks = ", ".join(placeholder for _ in value)
-    return f"{field} {'IN' if operator == 'in' else 'NOT IN'} ({marks})", list(value)
+    if operator == "in":
+        return f"{field} IN ({marks})", list(value)
+    if any(item is None for item in value):  # matches nothing, as before
+        return f"{field} NOT IN ({marks})", list(value)
+    return f"({field} NOT IN ({marks}) OR {field} IS NULL)", list(value)

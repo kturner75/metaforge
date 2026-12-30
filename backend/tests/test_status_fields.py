@@ -336,8 +336,8 @@ class TestAdapterSort:
             sort=sort,
         )
         titles = [r["title"] for r in result["data"]]
-        assert titles == ["one", "three", "four"]
-        assert result["pagination"]["total"] == 3
+        assert titles == ["six", "one", "three", "four"]  # six has no state, so it isn't new
+        assert result["pagination"]["total"] == 4
 
 
 # ---------------------------------------------------------------------------

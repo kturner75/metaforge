@@ -1,0 +1,16 @@
+# Contacts whose company is in one industry, with the company's name (MF-ADR-0022).
+# POST /api/datasets/contacts-by-industry/run  {"parameters": {"industry": "finance"}}
+dataset:
+  name: contacts-by-industry
+  description: Contacts at companies in one industry, without the inactive ones.
+  entity: Contact
+  parameters:
+    industry:
+      required: false
+      default: technology
+      description: The company's industry.
+  filter:
+    conditions:
+      - { field: companyId.industry, operator: eq, value: { param: industry } }
+      - { field: status, operator: neq, value: inactive }
+  fields: [fullName, email, status, companyId.name]

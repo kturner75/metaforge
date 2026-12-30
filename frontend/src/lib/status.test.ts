@@ -118,9 +118,9 @@ describe('statusCounts', () => {
     ])
   })
 
-  it('with hideClosed, All counts open states only and closed states keep their buttons', () => {
+  it('with hideClosed, All counts open states and no status, and closed states keep buttons', () => {
     const { total, counts } = statusCounts(statusField, rows, true)
-    expect(total).toBe(13)
+    expect(total).toBe(17)
     expect(counts.some((c) => c.key === 'inactive')).toBe(true)
   })
 

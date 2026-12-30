@@ -8,7 +8,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from metaforge.auth.signing_key import get_signing_key, warn_if_signing_key_random
+from metaforge.auth.signing_key import get_signing_key
 from metaforge.datasets import DatasetLoader
 from metaforge.layouts import LayoutLoader
 from metaforge.metadata.loader import MetadataLoader
@@ -108,7 +108,6 @@ def initialize_services(base_path: Path | None = None) -> MetaForgeServices:
 
     # Validation lifecycle
     secret_key = get_signing_key()
-    warn_if_signing_key_random()
     lifecycle_factory = EntityLifecycleFactory(db, metadata_loader, secret_key)
     draft_lifecycle_factory = EntityLifecycleFactory(draft_db, metadata_loader, secret_key)
     acknowledgment_service = WarningAcknowledgmentService(secret_key)

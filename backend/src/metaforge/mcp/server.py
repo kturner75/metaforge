@@ -7,6 +7,8 @@ Tools are organized into three categories:
 - Write operations: create/update/delete_record, create/update_view_config
 """
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastmcp import FastMCP
@@ -30,6 +32,7 @@ from metaforge.auth.permissions import (
     without_primary_key,
     without_secret_fields,
 )
+from metaforge.auth.signing_key import warn_if_signing_key_random
 from metaforge.datasets import DatasetError
 from metaforge.mcp.bootstrap import MetaForgeServices, get_mcp_user_context, initialize_services
 from metaforge.metadata.loader import account_entity
@@ -49,8 +52,17 @@ from metaforge.views.types import (
     SavedConfig,
 )
 
+
+@asynccontextmanager
+async def _lifespan(server: FastMCP) -> AsyncIterator[dict[str, Any]]:
+    """Runs once when the server starts. The services still wait for the first tool call."""
+    warn_if_signing_key_random()
+    yield {}
+
+
 mcp = FastMCP(
     name="MetaForge",
+    lifespan=_lifespan,
     instructions=(
         "MetaForge is a metadata-driven framework for data-centric applications. "
         "Workflow: (1) call list_entities to discover entities, "

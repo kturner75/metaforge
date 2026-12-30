@@ -173,15 +173,22 @@ def test_warns_with_auth_turned_off_too(tmp_path, monkeypatch, caplog):
 # ---------------------------------------------------------------------------
 
 
+# Both ways to start it
+MCP_COMMANDS = {
+    "python -m": ["-m", "metaforge.mcp"],
+    "metaforge mcp": ["-c", "from metaforge.cli import main; main()", "mcp"],
+}
+
+
 class McpRun:
     """An MCP server process on stdio, spoken to in plain JSON-RPC."""
 
-    def __init__(self, folder: Path, setting: str | None):
+    def __init__(self, folder: Path, setting: str | None, command: str = "python -m"):
         self._errors = folder / "stderr.txt"
         self.stdout: list[str] = []
         with self._errors.open("w") as errors:
             self._process = subprocess.Popen(
-                [sys.executable, "-m", "metaforge.mcp"],
+                [sys.executable, *MCP_COMMANDS[command]],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=errors,
@@ -208,11 +215,14 @@ class McpRun:
             self.stdout.append(line)
             if (message := json.loads(line)).get("id") == number:
                 return message["result"]
-        raise AssertionError(self._errors.read_text())
+        raise AssertionError(self.logged())
 
     def tool(self, tool: str, **arguments) -> dict:
         reply = self._send("tools/call", name=tool, arguments=arguments)
         return json.loads(reply["content"][0]["text"])
+
+    def logged(self) -> str:
+        return self._errors.read_text()
 
     def close(self) -> str:
         """Stop the server and return what it logged."""
@@ -224,7 +234,23 @@ class McpRun:
             self._process.kill()
             self._process.wait()
             self._process.stdout.close()
-        return self._errors.read_text()
+        return self.logged()
+
+
+@pytest.mark.parametrize("command", MCP_COMMANDS)
+@pytest.mark.parametrize("name", [*NO_KEY, *OWN_KEY])
+def test_mcp_server_warns_when_it_starts(tmp_path, name, command):
+    """Right after the handshake, and also when no tool is ever called."""
+    expected = 1 if name in NO_KEY else 0
+    server = McpRun(tmp_path, {**NO_KEY, **OWN_KEY}[name], command)
+    try:
+        assert _warnings(server.logged()) == expected
+        assert not (tmp_path / "data").exists()  # the databases wait for the first tool call
+    finally:
+        logged = server.close()
+
+    assert _warnings(logged) == expected
+    assert all(json.loads(line)["jsonrpc"] == "2.0" for line in server.stdout)
 
 
 @pytest.mark.parametrize("name", [*NO_KEY, *OWN_KEY])
@@ -292,7 +318,7 @@ def test_mcp_services_share_the_key_across_starts_and_reloads(tmp_path, monkeypa
         finally:
             services.db.close()
             services.draft_db.close()
-        assert _warnings(caplog.text) == (1 if name in NO_KEY else 0)
+        assert _warnings(caplog.text) == 0  # the server warns when it starts
 
     [key] = keys
     assert key not in OLD_KEYS

@@ -746,6 +746,39 @@ def test_reload(tmp_path, way, caplog) -> None:
         assert len(session.run("parts-by-region", parameters={"region": "north"}).ids) == 1
 
 
+@pytest.mark.parametrize("way", ["api", "mcp"])
+def test_a_malformed_value_stops_neither_start_nor_reload(tmp_path, way, caplog) -> None:
+    from metaforge.mcp.bootstrap import reload_metadata
+
+    bad = dataset("bad", "Part", ["name"], where("name", "in", [[{"label": "abc"}]]))
+    unused = dataset("unused", "Part", ["name"], parameters={"spare": {}})
+    write_metadata(tmp_path / "metadata")
+    for document in (bad, unused):
+        path = tmp_path / "metadata" / "datasets" / f"{document['name']}-file.yaml"
+        path.write_text(yaml.safe_dump({"dataset": document}))
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("METAFORGE_DB_PATH", str(tmp_path / "test.db"))
+        monkeypatch.setenv("METAFORGE_SECRET_KEY", "test-secret-of-at-least-32-bytes!")
+        monkeypatch.delenv("METAFORGE_DISABLE_AUTH", raising=False)
+        with (api_session if way == "api" else mcp_session)(monkeypatch) as session:
+            for step in ("start", "reload"):
+                if step == "reload":
+                    caplog.clear()
+                    if way == "api":
+                        path = "/api/admin/metadata/reload"
+                        counts = session._call("POST", path, None, "admin", "mine").body
+                    else:
+                        import metaforge.mcp.server as server_module
+
+                        counts = reload_metadata(server_module._services)
+                    assert counts["datasets"] == len(DATASETS)
+                assert "bad-file.yaml" in caplog.text and "unused-file.yaml" in caplog.text
+                assert session.run("parts-all").ids == []
+                session.run("bad").refused(404)
+
+
 def test_the_sandbox_reload_loads_datasets_too(tmp_path) -> None:
     with open_session("sqlite", "api", tmp_path) as session:
         (tmp_path / "metadata" / "datasets" / "gone.yaml").unlink()

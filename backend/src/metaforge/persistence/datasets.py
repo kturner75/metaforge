@@ -193,7 +193,7 @@ def _run(
     page = dialect.page(limit, offset)
     records = root.select(root.matches, page)
     rows = [root.row(record) for record in records]
-    keys = [read_key(record["key"]) for record in records]
+    keys = [root.read_key(record["key"]) for record in records] if plan.includes else []
     for include in plan.includes:
         children = _Query(dialect, plan, include, tenant_id).by_parent(
             [key for key in keys if key is not None]
@@ -336,6 +336,14 @@ class _Query:
             values={item.path: record[f"field{n}"] for n, item in enumerate(self.fields)},
         )
 
+    def read_key(self, value: Any) -> str | None:
+        """A record's id as its children's links hold it; the error is that of a run in memory."""
+        try:
+            return read_key(value)
+        except ValueError as exc:
+            field = self.selection.entity.primary_key
+            raise self.wrong_value(self.selection.entity, value, field, str(exc)) from exc
+
     def by_parent(self, keys: list[str]) -> dict[str, list[DatasetRow]]:
         """An include's selected children of these parents, by the parent's id."""
         link = self.column("t0", self.selection.link.name)
@@ -397,20 +405,26 @@ class _Query:
         )
 
     def describe(self, condition: BoundCondition, value: Any, key: Any) -> DatasetRecordError:
-        item, name = condition.field, self.plan.dataset.name
+        item = condition.field
         entity = item.parent or item.entity
         problem = f"needs a {item.field.type}"
         try:
             read_stored(item.field, value)
         except ValueError as exc:
             problem = str(exc)
+        return self.wrong_value(entity, key, item.path, problem)
+
+    def wrong_value(
+        self, entity: EntityModel, key: Any, field: str, problem: str
+    ) -> DatasetRecordError:
+        name = self.plan.dataset.name
         where = f"a {entity.name} record"
         if self.plan.access.can_read(entity.name, entity.primary_key) and not is_empty(key):
             where = f"{entity.name} record '{key}'"
         return DatasetRecordError(
-            f"dataset '{name}': field '{item.path}' {problem}, but {where} holds something else",
+            f"dataset '{name}': field '{field}' {problem}, but {where} holds something else",
             dataset=name,
-            field=item.path,
+            field=field,
         )
 
 

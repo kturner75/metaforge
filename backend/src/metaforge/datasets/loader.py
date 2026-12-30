@@ -242,7 +242,7 @@ def parse_filter(document: Any, *, source: str = "") -> FilterDefinition:
         parameters=tuple(_parse_parameters(data, f"filter '{data['name']}'{source}")),
         description=data.get("description", ""),
     )
-    check_filter_structure(definition)
+    check_filter_structure(definition, source=source)
     return definition
 
 
@@ -297,7 +297,7 @@ def parse_dataset(
         version=int(data.get("version", 1)),  # JSON Schema counts 1.0 as whole
         description=data.get("description", ""),
     )
-    check_dataset_structure(dataset)
+    check_dataset_structure(dataset, source=source)
     return dataset
 
 
@@ -398,8 +398,11 @@ def _describe(document: Any, error: Any) -> tuple[str, str | None]:
         node = node[step]
         if isinstance(node, dict) and isinstance(node.get("field"), str):
             field = node["field"]
-    # The one "not" in the schemas is the value of isNull and isNotNull
-    message = "isNull and isNotNull take no value" if error.validator == "not" else error.message
+    message = error.message
+    if error.validator == "not":  # the one in the schemas is the value of isNull and isNotNull
+        message = "isNull and isNotNull take no value"
+    elif error.validator is None:  # the one "false" is a list as an item of a condition's list
+        message = "a list can't hold another list"
     where = _json_path(error)
     about = f" (field '{field}')" if field else ""
     return (f"at {where}{about}: {message}" if where else message), field

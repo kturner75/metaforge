@@ -180,6 +180,55 @@ def test_every_stored_value_gets_the_answer_it_gets_in_memory(database, model, f
                 assert str(raised.value) == str(expected.value)
 
 
+INVOICE = {
+    "entity": "Invoice",
+    "fields": [
+        {"name": "id", "type": "number", "primaryKey": True},
+        {"name": "name", "type": "name"},
+    ],
+}
+LINE = {
+    "entity": "Line",
+    "fields": [
+        {"name": "id", "type": "id", "primaryKey": True},
+        {"name": "invoiceId", "type": "relation", "relation": {"entity": "Invoice"}},
+    ],
+}
+
+
+def test_a_number_as_the_primary_key(database) -> None:
+    """An id has to be text only to find children by, so only when some are read."""
+    model = MetadataLoader.from_documents([INVOICE, LINE])
+    rows = [{"id": 10, "name": "one"}, {"id": 9, "name": "two"}, {"id": 2.5, "name": "three"}]
+    invoices = {"name": "invoices", "entity": "Invoice", "fields": ["name"]}
+    include = [{"entity": "Line", "fields": ["id"]}]
+    loader = DatasetLoader.from_documents(
+        [{"dataset": invoices}, {"dataset": {**invoices, "name": "lines", "include": include}}],
+        model=model,
+    )
+    alone, with_lines = loader.get_dataset("invoices"), loader.get_dataset("lines")
+    no_lines = ReadAccess({"Invoice": ["id", "name"]})
+    everything = ReadAccess({"Invoice": ["id", "name"], "Line": ["id", "invoiceId"]})
+    with database.holding(model, {"Invoice": rows}) as adapter:
+        # What a run in memory gets is what the database holds: a number comes back as a float
+        records = {"Invoice": adapter.query(model.get_entity("Invoice"))["data"], "Line": []}
+        for dataset, access in ((alone, everything), (alone, no_lines), (with_lines, no_lines)):
+            page = adapter.run_dataset(dataset, model=model, access=access, tenant_id=None)
+            assert [(r.id, r.values["name"]) for r in page.rows] == [
+                (2.5, "three"),
+                (9, "two"),
+                (10, "one"),
+            ]
+            in_memory = run_dataset(dataset, records, model=model, access=access)
+            assert {r.id: r.values for r in in_memory.rows} == {r.id: r.values for r in page.rows}
+            assert in_memory.left_out == page.left_out
+
+        with pytest.raises(DatasetRecordError, match="'id' needs text"):
+            run_dataset(with_lines, records, model=model, access=everything)
+        with pytest.raises(DatasetRecordError, match="'id' needs text, but Invoice record '2.5'"):
+            adapter.run_dataset(with_lines, model=model, access=everything, tenant_id=None)
+
+
 def test_pages_come_in_one_order(database, model) -> None:
     ids = ["b", "B", "a", "_", "é", "10", "9", "Z", "z", "~"]
     with database.holding(model, {"Thing": [{"id": id} for id in ids]}) as adapter:

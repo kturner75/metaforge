@@ -88,7 +88,8 @@
             "then": {
               "items": {
                 "if": { "type": "object" },
-                "then": { "$ref": "#/$defs/parameterRef" }
+                "then": { "$ref": "#/$defs/parameterRef" },
+                "else": { "if": { "type": "array" }, "then": false }
               }
             }
           }

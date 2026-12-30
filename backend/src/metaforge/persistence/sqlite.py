@@ -84,6 +84,14 @@ class SQLiteAdapter:
         if within and self.conn.in_transaction:
             self.conn.execute("RELEASE undo_on_error")
 
+    def has_uncommitted_work(self) -> bool:
+        """See ``PersistenceAdapter.has_uncommitted_work()``.
+
+        sqlite3 opens a transaction for a write, not for a read, and leaves it open
+        when the write fails. So the methods below undo a write that fails.
+        """
+        return self.conn.in_transaction
+
     @contextmanager
     def _answering(self, entity: EntityModel, filter: dict | None) -> Iterator[None]:
         """Say so if the reason a read fails is a value in the filter."""
@@ -166,7 +174,8 @@ class SQLiteAdapter:
         table_name = self._table_name(entity.name)
         sql = f"INSERT INTO {table_name} ({', '.join(field_names)}) VALUES ({', '.join(placeholders)})"
 
-        self.conn.execute(sql, values)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
         self.conn.commit()
 
         return self.get(entity, data[pk])
@@ -214,7 +223,8 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"UPDATE {table_name} SET {set_clause} WHERE {pk} = ?"
 
-        self.conn.execute(sql, values)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
         self.conn.commit()
 
         return self.get(entity, id)
@@ -228,7 +238,8 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"DELETE FROM {table_name} WHERE {pk} = ?"
 
-        cursor = self.conn.execute(sql, [id])
+        with self.undo_on_error():
+            cursor = self.conn.execute(sql, [id])
         self.conn.commit()
 
         return cursor.rowcount > 0
@@ -286,7 +297,8 @@ class SQLiteAdapter:
         phs = ", ".join(placeholders)
         sql = f"INSERT INTO {table_name} ({cols}) VALUES ({phs})"
 
-        self.conn.execute(sql, values)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
         # No commit — caller manages transaction
 
         return self.get(entity, data[pk])
@@ -320,7 +332,8 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"UPDATE {table_name} SET {set_clause} WHERE {pk} = ?"
 
-        self.conn.execute(sql, values)
+        with self.undo_on_error():
+            self.conn.execute(sql, values)
         # No commit — caller manages transaction
 
         return self.get(entity, id)
@@ -337,7 +350,8 @@ class SQLiteAdapter:
         pk = entity.primary_key
         sql = f"DELETE FROM {table_name} WHERE {pk} = ?"
 
-        cursor = self.conn.execute(sql, [id])
+        with self.undo_on_error():
+            cursor = self.conn.execute(sql, [id])
         # No commit — caller manages transaction
 
         return cursor.rowcount > 0

@@ -23,6 +23,7 @@ from urllib.parse import quote
 import httpx
 import pytest
 import yaml
+from fastapi import Request
 from fastapi.testclient import TestClient
 from fastmcp import Client
 
@@ -73,6 +74,25 @@ ENTITIES = [
     _entity("Badge", "BG", NAME, _team("setNull")),
     _entity("Lease", "LS", NAME, _team("restrict")),
     _entity("Report", "RP", NAME, hooks={"afterSave": [{"name": "mf058", "on": ["create"]}]}),
+    _entity(
+        "Plan",
+        "PN",
+        NAME,
+        hooks={
+            "beforeSave": [{"name": "mf058", "on": ["create", "update"]}],
+            "beforeDelete": [{"name": "mf058", "on": ["delete"]}],
+        },
+    ),
+    _entity(
+        "Step",
+        "ST",
+        NAME,
+        {
+            "name": "planId",
+            "type": "relation",
+            "relation": {"entity": "Plan", "displayField": "name", "onDelete": "restrict"},
+        },
+    ),
     _entity("Meter", "MT", NAME, id_type="number"),
     _entity("Note", "NT", NAME, {"name": "tenantId", "type": "text"}),
 ]
@@ -273,7 +293,7 @@ def adapter(database):
 
 @pytest.fixture
 def after_save():
-    """Sets what the afterSave hook of a Report does."""
+    """Sets what the afterSave hook of a Report does, or a Plan's before-hooks."""
     kept = HookRegistry._hooks.copy()
     yield lambda function: HookRegistry._hooks.update(mf058=function)
     HookRegistry._hooks.clear()
@@ -601,6 +621,145 @@ def test_save_that_breaks_after_its_write_leaves_nothing_pending(api_caller, aft
     after_save(hook)
     assert api_caller.create("Report", id="R1", name="Q1").broke
     assert stored(api_caller, "Report") == {}
+
+
+# A plan's before-hooks write a member to the log, and then the request comes to nothing.
+
+
+@pytest.fixture
+def plans(api_caller, after_save, database):
+    """Plans to save and delete, whose before-hooks write member L1 without a commit."""
+    db, member = api_caller.db, api_caller.loader.get_entity("Member")
+    for entity, row in (
+        ("Plan", {"id": "P1", "name": "Free"}),
+        ("Plan", {"id": "P2", "name": "In use"}),
+        ("Step", {"id": "S1", "name": "First", "planId": "P2"}),
+    ):
+        db.create(api_caller.loader.get_entity(entity), row)
+
+    async def hook(ctx):
+        db.create_no_commit(member, {"id": "L1", "name": "Logged"})
+        if ctx.record["name"] == "Break":
+            raise ValueError("broken")
+
+    after_save(hook)
+    return api_caller
+
+
+def _keep_plans(caller, database: str, how: str) -> None:
+    """The database refuses to update or delete a plan, or does nothing when asked to delete."""
+    if how == "nothing":
+        sql(
+            caller,
+            database,
+            "CREATE TRIGGER keep BEFORE DELETE ON plan BEGIN SELECT RAISE(IGNORE); END",
+            "CREATE RULE keep AS ON DELETE TO plan DO INSTEAD NOTHING",
+        )
+        return
+    statements = [
+        f"CREATE TRIGGER keep_{verb} BEFORE {verb} ON plan BEGIN SELECT RAISE(ABORT, 'kept'); END"
+        for verb in ("UPDATE", "DELETE")
+    ]
+    sql(
+        caller,
+        database,
+        ";;".join(statements),
+        "CREATE FUNCTION keep() RETURNS trigger LANGUAGE plpgsql"
+        " AS $$ BEGIN RAISE EXCEPTION 'kept'; END $$;;"
+        "CREATE TRIGGER keep BEFORE UPDATE OR DELETE ON plan"
+        " FOR EACH ROW EXECUTE FUNCTION keep()",
+    )
+
+
+# What to change in the database first, and the request that then comes to nothing
+UNSAVED = {
+    "create fails": (None, lambda caller: caller.create("Plan", id="P1", name="Twice")),
+    "create aborted": (None, lambda caller: caller.create("Plan", id="P3", name="Break")),
+    "update fails": ("error", lambda caller: caller.update("P1", "Plan", name="New")),
+    "update aborted": (None, lambda caller: caller.update("P1", "Plan", name="Break")),
+    "delete fails": ("error", lambda caller: caller.delete("P1", "Plan")),
+    "delete blocked": (None, lambda caller: caller.delete("P2", "Plan")),
+    "delete finds nothing": ("nothing", lambda caller: caller.delete("P1", "Plan")),
+}
+
+
+@pytest.mark.parametrize("case", UNSAVED)
+def test_before_hook_writes_go_with_a_request_that_comes_to_nothing(plans, database, case):
+    how, send = UNSAVED[case]
+    if how:
+        _keep_plans(plans, database, how)
+    # A failed write, and on PostgreSQL a plain read, leave nothing that has to be kept
+    assert plans.create(id="T1", name="Twice").broke
+    plans.db.conn.execute("SELECT 1").fetchall()
+    assert send(plans).data is None
+    assert plans.create(id="T9", name="Later").data  # another request, which commits
+    plans.db.rollback()
+    assert set(stored(plans, "Member")) == {"M1"}
+    assert {id: row["name"] for id, row in stored(plans, "Plan").items()} == {
+        "P1": "Free",
+        "P2": "In use",
+    }
+
+
+def test_before_hook_writes_are_saved_with_the_request(plans):
+    for send in (
+        lambda: plans.create("Plan", id="P3", name="New"),
+        lambda: plans.update("P3", "Plan", name="Newer"),
+        lambda: plans.delete("P3", "Plan"),
+    ):
+        assert send().data
+        plans.db.rollback()
+        assert set(stored(plans, "Member")) == {"M1", "L1"}
+        plans.db.delete(plans.loader.get_entity("Member"), "L1")
+
+
+def test_cancelled_request_leaves_no_before_hook_writes(api_caller, after_save):
+    async def run():
+        waiting = asyncio.Event()
+
+        async def hook(ctx):
+            member = api_caller.loader.get_entity("Member")
+            api_caller.db.create_no_commit(member, {"id": "L1", "name": "Logged"})
+            waiting.set()
+            await asyncio.Event().wait()
+
+        after_save(hook)
+        request = api.CreateRequest(data={"id": "P1", "name": "New"})
+        http_request = Request({"type": "http", "headers": [], "state": {}})
+        save = asyncio.create_task(api.create_entity("Plan", request, http_request))
+        await asyncio.wait_for(waiting.wait(), 10)
+        save.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await save
+
+    _run(run())
+    assert set(stored(api_caller, "Member")) == {"M1"}
+
+
+@pytest.mark.parametrize("case", ["create fails", "create aborted", "delete blocked"])
+def test_work_from_before_the_hooks_survives_their_failing_request(plans, case):
+    """It belongs to another request, which can still commit it."""
+    report = plans.loader.get_entity("Report")
+    plans.db.create_no_commit(report, {"id": "R1", "name": "Q1"})
+    assert UNSAVED[case][1](plans).data is None
+    plans.db.commit()
+    plans.db.rollback()
+    assert set(stored(plans, "Report")) == {"R1"}
+
+
+def test_uncommitted_work_is_told_from_reading(adapter):
+    team = adapter.loader.get_entity("Team")
+    assert not adapter.has_uncommitted_work()
+    adapter.conn.execute("SELECT 1").fetchall()  # on PostgreSQL this opens a transaction
+    assert not adapter.has_uncommitted_work()
+    adapter.rollback()
+    with pytest.raises(Exception):  # noqa: B017
+        adapter.create_no_commit(team, {"id": "T1", "name": "Twice"})
+    assert not adapter.has_uncommitted_work()
+    adapter.update_no_commit(team, "T1", {"name": "Pink"})
+    assert adapter.has_uncommitted_work()
+    adapter.commit()
+    assert not adapter.has_uncommitted_work()
 
 
 def test_delete_still_runs_the_relation_rules(caller):

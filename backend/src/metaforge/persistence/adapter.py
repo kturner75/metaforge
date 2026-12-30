@@ -111,6 +111,10 @@ class PersistenceAdapter(Protocol):
 
     def rollback(self) -> None: ...
 
+    def has_uncommitted_work(self) -> bool:
+        """Whether something was written and not yet committed; reading doesn't count."""
+        ...
+
     def undo_on_error(self, *, then_commit: bool = False) -> AbstractContextManager[None]:
         """A block whose writes are undone if it ends in an error, and nothing else is.
 

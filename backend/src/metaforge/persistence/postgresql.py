@@ -144,6 +144,18 @@ class PostgreSQLAdapter:
             if then_commit:
                 self.conn.commit()
 
+    def has_uncommitted_work(self) -> bool:
+        """See ``PersistenceAdapter.has_uncommitted_work()``."""
+        from psycopg.pq import TransactionStatus
+
+        with self._lock:
+            if self.conn.info.transaction_status != TransactionStatus.INTRANS:
+                return False
+            # Open, but maybe only by a read outside these blocks. A write takes an id.
+            sql = "SELECT pg_current_xact_id_if_assigned() IS NOT NULL AS written"
+            with self.reading():
+                return self.conn.execute(sql).fetchone()["written"]
+
     @contextmanager
     def _answering(self, entity: EntityModel, filter: dict | None) -> Iterator[None]:
         """Read, and say so if the reason it fails is a value in the filter."""

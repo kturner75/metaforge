@@ -356,6 +356,134 @@ class TestResolve:
         assert result.name == "YAML Grid"
         assert result.source == ConfigSource.YAML
 
+    @pytest.mark.parametrize("context_first", [True, False])
+    def test_resolve_prefers_default_over_context_filter_both_orders(
+        self, store, context_first
+    ):
+        """A view without contextFilter wins over one with it regardless of load order."""
+        context_view = _make_config(
+            id="yaml:company-contacts-grid",
+            name="Company Contacts",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            source=ConfigSource.YAML,
+            data_config={"contextFilter": {"field": "companyId"}, "pageSize": 5},
+        )
+        default_view = _make_config(
+            id="yaml:contact-grid",
+            name="Contact Grid",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            source=ConfigSource.YAML,
+            data_config={"pageSize": 25},
+        )
+
+        ordered = [context_view, default_view] if context_first else [default_view, context_view]
+        for config in ordered:
+            store.upsert_from_yaml(config)
+
+        result = store.resolve("Contact", "grid")
+        assert result is not None
+        assert result.id == "yaml:contact-grid"
+        assert result.name == "Contact Grid"
+
+    def test_resolve_returns_context_filter_view_when_only_option(self, store):
+        """An entity whose only view for a style has a contextFilter still gets it."""
+        store.upsert_from_yaml(_make_config(
+            id="yaml:company-contacts-grid",
+            name="Company Contacts",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            source=ConfigSource.YAML,
+            data_config={"contextFilter": {"field": "companyId"}, "pageSize": 5},
+        ))
+
+        result = store.resolve("Contact", "grid")
+        assert result is not None
+        assert result.id == "yaml:company-contacts-grid"
+
+    def test_resolve_user_config_wins_over_both_global_views(self, store):
+        """A user's own view still takes precedence over both global views."""
+        store.upsert_from_yaml(_make_config(
+            id="yaml:company-contacts-grid",
+            name="Company Contacts",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            source=ConfigSource.YAML,
+            data_config={"contextFilter": {"field": "companyId"}, "pageSize": 5},
+        ))
+        store.upsert_from_yaml(_make_config(
+            id="yaml:contact-grid",
+            name="Contact Grid",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            source=ConfigSource.YAML,
+            data_config={"pageSize": 25},
+        ))
+        store.create(_make_config(
+            name="My Contact Grid",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.PERSONAL,
+            owner_type=OwnerType.USER,
+            owner_id="user-1",
+            data_config={"pageSize": 50},
+        ))
+
+        result = store.resolve("Contact", "grid", user_id="user-1")
+        assert result is not None
+        assert result.name == "My Contact Grid"
+
+    def test_resolve_tie_breaks_by_created_at_then_id(self, store):
+        """Same precedence and contextFilter status tie-break by older created_at, then id."""
+        store.create(_make_config(
+            id="b-newer",
+            name="Newer",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            created_at="2026-01-02T00:00:00+00:00",
+        ))
+        store.create(_make_config(
+            id="c-older",
+            name="Older",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            created_at="2026-01-01T00:00:00+00:00",
+        ))
+
+        result = store.resolve("Contact", "grid")
+        assert result is not None
+        assert result.id == "c-older"
+
+        # Same created_at as c-older, smaller id wins.
+        store.create(_make_config(
+            id="a-older",
+            name="Older Smaller ID",
+            entity_name="Contact",
+            style="grid",
+            scope=ConfigScope.GLOBAL,
+            owner_type=OwnerType.GLOBAL,
+            created_at="2026-01-01T00:00:00Z",
+        ))
+
+        result = store.resolve("Contact", "grid")
+        assert result is not None
+        assert result.id == "a-older"
+
 
 class TestUpsertFromYaml:
     """Tests for YAML config upsert."""

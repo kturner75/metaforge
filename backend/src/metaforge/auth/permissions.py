@@ -326,8 +326,8 @@ def apply_field_read_policy(
         entity_model: The entity model for field policy lookup
         user_context: The authenticated user context
         metadata_loader: Pass it for a record with hydrated relations. A display
-            value is a field of the related entity, so that entity's policy
-            decides whether the user can read it.
+            value is a field of the related entity, so that entity's permissions
+            and field policies decide whether the user can read it.
 
     Returns:
         A copy of the record with restricted fields removed
@@ -349,6 +349,13 @@ def apply_field_read_policy(
             related = metadata_loader.get_entity(field.relation.entity) if field.relation else None
             if related is None:
                 continue
+            if user_context is not None:  # without a caller there is no role to check
+                may_read, _ = can_access_entity(
+                    related.name, related.scope, "read", user_context, entity_model=related
+                )
+                if not may_read:
+                    result.pop(f"{field.name}_display", None)
+                    continue
             # Any case, as in the database; and nothing that isn't one of its fields
             readable = {f.name.lower() for f in readable_entity(related, user_context).fields}
             if field.relation.display_field.lower() not in readable:

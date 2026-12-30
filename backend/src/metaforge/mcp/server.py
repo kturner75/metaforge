@@ -271,7 +271,10 @@ def query_records(
         )
     except InvalidQueryError as e:
         return {"error": str(e)}
-    rows = adapter.hydrate_relations(result["data"], entity_model, svc.metadata_loader)
+    tenant_id = user_context.tenant_id if user_context else None
+    rows = adapter.hydrate_relations(
+        result["data"], entity_model, svc.metadata_loader, tenant_id
+    )
     result["data"] = readable_rows(rows, fields, entity_model, user_context, svc.metadata_loader)
     return result
 
@@ -303,7 +306,8 @@ def get_record(entity: str, id: str) -> dict[str, Any]:
         if record.get("tenantId") and record["tenantId"] != user_context.tenant_id:
             return {"error": f"Record '{id}' not found in {entity}"}
 
-    hydrated = adapter.hydrate_relations([record], entity_model, svc.metadata_loader)
+    tenant_id = user_context.tenant_id if user_context else None
+    hydrated = adapter.hydrate_relations([record], entity_model, svc.metadata_loader, tenant_id)
     record = hydrated[0] if hydrated else record
     return {
         "data": apply_field_read_policy(record, entity_model, user_context, svc.metadata_loader)

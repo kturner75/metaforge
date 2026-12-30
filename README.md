@@ -109,6 +109,9 @@ Database URL, seed scripts, and test logins are in [docs/development.md](docs/de
   - `user@example.com / user123`
 - If login fails (e.g., demo data already existed), reset passwords:
   - `cd backend && ../.venv/bin/python -m metaforge.scripts.seed_auth --reset`
+- `METAFORGE_SECRET_KEY` signs the sign-in and reset tokens. Local development works without it:
+  the server makes a random key and logs a warning, and people sign in again after a restart.
+  Set it on any shared or deployed server: see [Signing Key](docs/development.md#signing-key).
 - Password reset needs a sender from the host app: see [Password Reset](docs/development.md#password-reset).
 
 ## 3. Metadata Schema (YAML Example)

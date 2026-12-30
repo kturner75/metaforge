@@ -348,7 +348,7 @@ class EntityLifecycleFactory:
         self,
         adapter: PersistenceAdapter,
         metadata_loader: Any,
-        secret_key: str = "default-secret-key-change-in-production",
+        secret_key: str | None = None,
     ):
         self.adapter = adapter
         self.metadata_loader = metadata_loader

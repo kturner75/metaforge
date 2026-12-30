@@ -23,6 +23,7 @@ from metaforge.persistence.filters import (
     check_measure,
     check_query,
     quote_identifier,
+    with_tenant_filter,
 )
 from metaforge.persistence.sequences import SequenceService
 from metaforge.metadata.status import rank_case
@@ -587,6 +588,7 @@ class SQLiteAdapter:
         records: list[dict[str, Any]],
         entity: EntityModel,
         metadata_loader: Any,
+        tenant_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """Hydrate relation fields with display values.
 
@@ -597,6 +599,8 @@ class SQLiteAdapter:
             records: List of records to hydrate
             entity: The entity metadata
             metadata_loader: Metadata loader for resolving related entities
+            tenant_id: The caller's tenant. A link to a record it can't reach
+                gets no display value; without a tenant, that is people and tenants
 
         Returns:
             Records with display values added
@@ -632,7 +636,7 @@ class SQLiteAdapter:
             # Lookup the related records
             display_field = field.relation.display_field
             related_records = self._lookup_display_values(
-                related_entity, ids, display_field
+                related_entity, ids, display_field, tenant_id
             )
 
             # Map ID -> display value
@@ -657,6 +661,7 @@ class SQLiteAdapter:
         entity: EntityModel,
         ids: list[str],
         display_field: str,
+        tenant_id: str | None,
     ) -> list[dict[str, Any]]:
         """Lookup display values for a list of IDs.
 
@@ -664,6 +669,7 @@ class SQLiteAdapter:
             entity: The entity to lookup
             ids: List of primary key values
             display_field: The field to use for display
+            tenant_id: The caller's tenant
 
         Returns:
             List of records with id and display field
@@ -674,12 +680,16 @@ class SQLiteAdapter:
         table_name = self._table_name(entity.name)
         pk = entity.primary_key
 
+        # Only records the caller's tenant can reach, as in a list of them
+        reach, values = build_where(entity, with_tenant_filter(entity, tenant_id, None), str, "?")
+        where = f"{reach} AND" if reach else " WHERE"
+
         # Build query
         placeholders = ", ".join(["?" for _ in ids])
-        sql = f"SELECT {pk} as id, {display_field} as _display FROM {table_name} WHERE {pk} IN ({placeholders})"
+        sql = f"SELECT {pk} as id, {display_field} as _display FROM {table_name}{where} {pk} IN ({placeholders})"
 
         try:
-            cursor = self.conn.execute(sql, ids)
+            cursor = self.conn.execute(sql, [*values, *ids])
             return [dict(row) for row in cursor.fetchall()]
         except Exception:
             # If display field doesn't exist, return empty

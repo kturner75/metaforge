@@ -34,6 +34,29 @@ from metaforge.validation.types import (
 
 
 # =============================================================================
+# Links
+# =============================================================================
+
+
+async def _link_in_reach(
+    ctx: ValidationContext,
+    query: QueryService,
+    field: str,
+    entity: str | None = None,
+    key: str = "id",
+) -> bool:
+    """Whether the caller may link ``field`` to the record it names (MF-062).
+
+    The server's query service keeps new links inside the caller's tenant. One out
+    of reach has to get the same answer as one that doesn't exist, so a validator
+    that looks at the linked record asks this first and then treats it as missing.
+    Any other query service, a host's callback included, has no such rule.
+    """
+    in_reach = getattr(query, "link_in_reach", None)
+    return in_reach is None or await in_reach(ctx, field, entity, key)
+
+
+# =============================================================================
 # Date Range Validator
 # =============================================================================
 
@@ -172,6 +195,11 @@ class UniqueValidator(BaseValidator):
         tenant_id = None
         if self.params.scope == "tenant" and ctx.user_context:
             tenant_id = ctx.user_context.tenant_id
+
+        # A record can't repeat a link that isn't found; saying so would tell that it exists
+        for field in self.params.fields:
+            if not await _link_in_reach(ctx, query, field):
+                return []
 
         # Check for duplicates
         exists = await query.exists(
@@ -594,7 +622,7 @@ class ReferenceExistsValidator(BaseValidator):
         # TODO: Add support for filter_expr
 
         # Check if reference exists
-        exists = await query.exists(
+        exists = await _link_in_reach(ctx, query, self.field, self.entity) and await query.exists(
             self.entity,
             {"and": filter_conditions},
         )
@@ -679,6 +707,8 @@ class SameOwnerParentValidator(BaseValidator):
         parent_key = ctx.record.get(self.field)
         if parent_key is None or not self.owner_fields:
             return []
+        if not await _link_in_reach(ctx, query, self.field, self.entity, self.pk_field):
+            return []  # as for a missing parent
 
         parent = await _fetch_by_key(query, self.entity, self.pk_field, parent_key)
         if parent is None:
@@ -759,6 +789,8 @@ class NoHierarchyLoopValidator(BaseValidator):
         # An update that keeps the parent it already had can't make a new loop.
         if ctx.original_record and ctx.original_record.get(self.field) == parent_key:
             return []
+        if not await _link_in_reach(ctx, query, self.field, self.entity, self.pk_field):
+            return []  # as for a missing parent
 
         seen = {parent_key}
         current = parent_key

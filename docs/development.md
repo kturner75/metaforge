@@ -94,6 +94,8 @@ The `notes` field on Contact has field-level policies applied — useful for man
 - Create tenants with the seed script or on the server, not through the API or the MCP tools.
 - The MCP tools need `METAFORGE_MCP_USER_ID` and `METAFORGE_MCP_TENANT_ID` to reach these three entities.
 
+Links between records follow the same line, for every entity. A new or changed link has to name a record your tenant can reach, or it is "not found"; a link that was already stored can stay. A linked record's name (`<field>_display`) is empty when your tenant can't reach that record, and left out when your role can't read its entity.
+
 ### Quick login test
 
 ```bash

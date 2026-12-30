@@ -79,6 +79,7 @@ class PersistenceAdapter(Protocol):
         records: list[dict[str, Any]],
         entity: EntityModel,
         metadata_loader: Any,
+        tenant_id: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
     def handle_delete_relations(

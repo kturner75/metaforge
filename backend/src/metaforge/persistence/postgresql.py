@@ -129,6 +129,15 @@ class PostgreSQLAdapter:
         self.conn = conn
         self._sequence_service = sequence_service
 
+    def _conn_lost(self) -> bool:
+        """Whether the current connection is closed or in an unknown state."""
+        from psycopg.pq import TransactionStatus
+
+        return (
+            self.conn.closed
+            or self.conn.info.transaction_status == TransactionStatus.UNKNOWN
+        )
+
     def _ensure_connected(self) -> None:
         """Replace a lost connection before an outermost block when nothing is uncommitted.
 
@@ -141,27 +150,23 @@ class PostgreSQLAdapter:
         from psycopg.pq import TransactionStatus
 
         if self._uncommitted:
-            if (
-                self.conn.closed
-                or self.conn.info.transaction_status == TransactionStatus.UNKNOWN
-            ):
+            if self._conn_lost():
                 raise psycopg.OperationalError(
                     "Database connection was lost with uncommitted work; "
                     "commit or roll back before continuing"
                 )
             return
 
-        lost = (
-            self.conn.closed
-            or self.conn.info.transaction_status == TransactionStatus.UNKNOWN
-        )
+        lost = self._conn_lost()
         if not lost and self.conn.info.transaction_status == TransactionStatus.IDLE:
             if _has_unread_data(self.conn):
                 try:
                     with self.conn.transaction():
                         self.conn.execute("SELECT 1")
                 except (psycopg.OperationalError, psycopg.InterfaceError):
-                    lost = True
+                    lost = self._conn_lost()
+                    if not lost:
+                        raise
 
         if lost:
             if not self.conn.closed:
@@ -207,6 +212,8 @@ class PostgreSQLAdapter:
     @contextmanager
     def reading(self) -> Iterator[None]:
         """For statements that only read: a savepoint, or a transaction if none is open."""
+        import psycopg
+
         with self._lock:
             if self._depth == 0:
                 self._ensure_connected()
@@ -214,6 +221,8 @@ class PostgreSQLAdapter:
             try:
                 with self.conn.transaction():
                     yield
+                    if self._conn_lost():
+                        raise psycopg.OperationalError("Database connection was lost")
             finally:
                 self._depth -= 1
 
@@ -233,16 +242,15 @@ class PostgreSQLAdapter:
                     # Not transaction(): with none open that commits, and the caller decides
                     try:
                         yield
+                        if self._conn_lost():
+                            raise psycopg.OperationalError("Database connection was lost")
                     except BaseException:
-                        if not self.conn.closed:
+                        if not self._conn_lost():
                             try:
                                 self.conn.rollback()  # holds nothing but this block's work
                             except (psycopg.OperationalError, psycopg.InterfaceError):
-                                if not self.conn.closed:
-                                    try:
-                                        self.conn.close()
-                                    except Exception:
-                                        pass
+                                if not self._conn_lost():
+                                    raise
                         if not had_uncommitted:
                             self._uncommitted = False
                         raise
@@ -250,6 +258,8 @@ class PostgreSQLAdapter:
                     try:
                         with self.conn.transaction():
                             yield
+                            if self._conn_lost():
+                                raise psycopg.OperationalError("Database connection was lost")
                     except BaseException:
                         if not had_uncommitted:
                             self._uncommitted = False
@@ -257,13 +267,6 @@ class PostgreSQLAdapter:
                 if then_commit:
                     try:
                         self.conn.commit()
-                    except (psycopg.OperationalError, psycopg.InterfaceError):
-                        if not self.conn.closed:
-                            try:
-                                self.conn.close()
-                            except Exception:
-                                pass
-                        raise
                     finally:
                         self._uncommitted = False
                 elif self.conn.info.transaction_status != TransactionStatus.IDLE:
@@ -281,7 +284,7 @@ class PostgreSQLAdapter:
                 self._ensure_connected()
             self._depth += 1
             try:
-                if self.conn.closed:
+                if self._conn_lost():
                     raise psycopg.OperationalError("the connection is closed")
                 if self.conn.info.transaction_status != TransactionStatus.INTRANS:
                     return False
@@ -595,12 +598,12 @@ class PostgreSQLAdapter:
 
         with self._lock:
             try:
-                if self._uncommitted and self.conn.closed:
+                if self._uncommitted and self._conn_lost():
                     raise psycopg.OperationalError(
                         "Database connection was lost with uncommitted work"
                     )
                 if (
-                    not self.conn.closed
+                    not self._conn_lost()
                     and self.conn.info.transaction_status == TransactionStatus.IDLE
                     and _has_unread_data(self.conn)
                 ):
@@ -608,13 +611,6 @@ class PostgreSQLAdapter:
                         self.conn.execute("SELECT 1")
                 else:
                     self.conn.commit()
-            except (psycopg.OperationalError, psycopg.InterfaceError):
-                if not self.conn.closed:
-                    try:
-                        self.conn.close()
-                    except Exception:
-                        pass
-                raise
             finally:
                 self._uncommitted = False
 
@@ -631,16 +627,12 @@ class PostgreSQLAdapter:
 
         with self._lock:
             try:
-                if not self.conn.closed:
+                if not self._conn_lost():
                     self.conn.rollback()
             except (psycopg.OperationalError, psycopg.InterfaceError):
-                if not self.conn.closed:
-                    try:
-                        self.conn.close()
-                    except Exception:
-                        pass
-            finally:
-                self._uncommitted = False
+                if not self._conn_lost():
+                    raise
+            self._uncommitted = False
 
     # ------------------------------------------------------------------
     # Relation handling

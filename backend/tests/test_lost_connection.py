@@ -843,3 +843,104 @@ def test_close_stays_closed_and_non_connection_errors_keep_connection(adapter):
 def _enter(cm) -> None:
     with cm:
         pass
+
+
+def test_swallowed_loss_inside_block_still_fails_and_recovers(adapter, pg):
+    import psycopg
+
+    team = adapter.loader.get_entity("Team")
+    member = adapter.loader.get_entity("Member")
+
+    # Inside undo_on_error() with nothing uncommitted beforehand:
+    # write, lose connection, then call hydrate_relations() which swallows its own error.
+    conn_before = adapter.conn
+    with pytest.raises(psycopg.OperationalError):
+        with adapter.undo_on_error():
+            adapter.create_no_commit(member, {"id": "M2", "name": "Bob", "teamId": "T1"})
+            pg.cut(adapter)
+            adapter.hydrate_relations(
+                [{"id": "M2", "name": "Bob", "teamId": "T1"}], member, adapter.loader
+            )
+    assert adapter.conn is conn_before
+    assert adapter.conn.closed
+    # Nothing was uncommitted before the outermost block, so the next read works at once.
+    assert adapter.get(team, "T1")["name"] == "Red"
+    assert adapter.get(member, "M2") is None
+
+    # Inside reading(): a swallowed loss still ends the block in an error, then recovers.
+    conn_before = adapter.conn
+    with pytest.raises(psycopg.OperationalError):
+        with adapter.reading():
+            pg.cut(adapter)
+            adapter.hydrate_relations(
+                [{"id": "M1", "name": "Ann", "teamId": "T1"}], member, adapter.loader
+            )
+    assert adapter.conn is conn_before
+    assert adapter.conn.closed
+    assert adapter.get(team, "T1")["name"] == "Red"
+
+    # Inside undo_on_error() when prior uncommitted work exists: raises and keeps uncommitted state.
+    adapter.create_no_commit(team, {"id": "T3", "name": "Green"})
+    conn_before = adapter.conn
+    with pytest.raises(psycopg.OperationalError):
+        with adapter.undo_on_error():
+            pg.cut(adapter)
+            adapter.hydrate_relations(
+                [{"id": "M1", "name": "Ann", "teamId": "T1"}], member, adapter.loader
+            )
+    assert adapter.conn is conn_before
+    with pytest.raises(psycopg.OperationalError):
+        adapter.get(team, "T1")
+    adapter.rollback()
+    assert adapter.get(team, "T1")["name"] == "Red"
+    assert adapter.get(team, "T3") is None
+
+
+def test_serialization_failure_on_commit_keeps_connection(adapter, pg):
+    import psycopg
+
+    team = adapter.loader.get_entity("Team")
+    plain_url = os.environ["DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://")
+    original_pid = adapter.conn.info.backend_pid
+
+    # Classic write-skew clash between two SERIALIZABLE transactions:
+    # adapter reads T1 and updates T2; other reads T2, updates T1 and commits first.
+    with adapter.undo_on_error():
+        adapter.conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        assert adapter.get(team, "T1")["size"] == 5
+        adapter.update_no_commit(team, "T2", {"size": 10})
+
+    with psycopg.connect(plain_url) as other:
+        other.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        assert other.execute('SELECT "size" FROM "team" WHERE "id" = %s', ["T2"]).fetchone()[0] == 9
+        other.execute('UPDATE "team" SET "size" = 6 WHERE "id" = %s', ["T1"])
+        other.commit()
+
+    with pytest.raises(psycopg.errors.SerializationFailure) as exc_info:
+        adapter.commit()
+    assert exc_info.value.sqlstate == "40001"
+    assert not adapter.conn.closed
+    assert adapter.conn.info.backend_pid == original_pid
+
+    # Next read works on the exact same healthy connection.
+    assert adapter.get(team, "T1")["size"] == 6
+    assert adapter.get(team, "T2")["size"] == 9
+    assert adapter.conn.info.backend_pid == original_pid
+
+    # Same check through undo_on_error(then_commit=True).
+    with pytest.raises(psycopg.errors.SerializationFailure) as exc_info:
+        with adapter.undo_on_error(then_commit=True):
+            adapter.conn.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            assert adapter.get(team, "T1")["size"] == 6
+            adapter.update_no_commit(team, "T2", {"size": 11})
+            with psycopg.connect(plain_url) as other:
+                other.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                other.execute('SELECT "size" FROM "team" WHERE "id" = %s', ["T2"]).fetchone()
+                other.execute('UPDATE "team" SET "size" = 7 WHERE "id" = %s', ["T1"])
+                other.commit()
+    assert exc_info.value.sqlstate == "40001"
+    assert not adapter.conn.closed
+    assert adapter.conn.info.backend_pid == original_pid
+    assert adapter.get(team, "T1")["size"] == 7
+    assert adapter.conn.info.backend_pid == original_pid
+

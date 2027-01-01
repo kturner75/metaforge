@@ -275,6 +275,114 @@
         }
       }
     },
+    "nonEmptyText": {
+      "type": "string",
+      "minLength": 1
+    },
+    "lifecyclePartName": {
+      "description": "Name of a state lifecycle, an actor or a transition",
+      "type": "string",
+      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"
+    },
+    "stateLifecycleDef": {
+      "description": "The moves one picklist field allows (MF-ADR-0023). The states are the field's options, and the field is a status without saying so. The loader also checks the states, names and expressions against the rest of the entity.",
+      "type": "object",
+      "required": ["field", "initial", "transitions"],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "description": "The picklist field this lifecycle controls; no other lifecycle can control it",
+          "$ref": "#/$defs/nonEmptyText"
+        },
+        "initial": {
+          "description": "The state a new record starts in",
+          "$ref": "#/$defs/nonEmptyText"
+        },
+        "actors": {
+          "description": "Who can be named in 'by' besides the roles: a name, and an expression that is true when the caller is that actor for the record. A role's name can't be used.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/lifecyclePartName",
+            "not": { "$ref": "#/$defs/roleLevel" }
+          },
+          "additionalProperties": { "$ref": "#/$defs/nonEmptyText" }
+        },
+        "transitions": {
+          "description": "The allowed moves",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/transitionDef" }
+        }
+      }
+    },
+    "transitionDef": {
+      "description": "One named move of a state lifecycle",
+      "type": "object",
+      "required": ["name", "from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Used once in the entity, across all its lifecycles",
+          "$ref": "#/$defs/lifecyclePartName"
+        },
+        "from": {
+          "description": "The state, or list of states, the move starts from",
+          "oneOf": [
+            { "$ref": "#/$defs/nonEmptyText" },
+            { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/nonEmptyText" } }
+          ]
+        },
+        "to": {
+          "description": "The state the move ends in; it can be the one it started from",
+          "$ref": "#/$defs/nonEmptyText"
+        },
+        "by": {
+          "description": "The actors and roles (readonly, user, manager, admin) that may make the move. Required, except on a system-only move, where it isn't allowed.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/nonEmptyText" }
+        },
+        "kinds": {
+          "description": "The kinds of caller that may make the move. Without it, people and the system may and agents may not.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "enum": ["person", "agent", "system"] },
+          "default": ["person", "system"]
+        },
+        "guard": {
+          "description": "An expression that must be true of the record for the move; needs a message",
+          "$ref": "#/$defs/nonEmptyText"
+        },
+        "message": {
+          "description": "The text shown when the guard fails; needs a guard",
+          "$ref": "#/$defs/nonEmptyText"
+        },
+        "validators": {
+          "description": "Validators to run for this move, written like the entity's own",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/validatorDef",
+            "properties": {
+              "type": { "minLength": 1 },
+              "message": { "minLength": 1 },
+              "code": { "minLength": 1 }
+            }
+          }
+        },
+        "effects": {
+          "description": "Names of what should happen after the move. Nothing looks them up yet.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyText" }
+        }
+      },
+      "dependentRequired": { "guard": ["message"], "message": ["guard"] },
+      "if": {
+        "required": ["kinds"],
+        "properties": { "kinds": { "items": { "const": "system" } } }
+      },
+      "then": { "properties": { "by": false } },
+      "else": { "required": ["by"] }
+    },
     "defaultsDef": {
       "type": "object",
       "required": ["field", "expression"],

@@ -202,6 +202,11 @@ RIGHT = {
         f"{LAUNCH}.guard": "reviewerId != null && record.reviewerId != original.owner_id",
         f"{LAUNCH}.message": "Choose a reviewer",
     },
+    "fields in brackets": {
+        f"{LC}.actors.owner": "record['owner_id'] == context.userId",
+        f"{LAUNCH}.guard": "original['status'] == 'draft'",
+        f"{LAUNCH}.message": "m",
+    },
     "a validator with every setting": {
         f"{LAUNCH}.validators": [
             {
@@ -370,6 +375,16 @@ MISTAKES: dict[str, tuple[dict[str, Any], str, str]] = {
         },
         LOADER,
         "transition 'launch' guard: reads a, b, c, which",
+    ),
+    "actor reads an unknown field in brackets": (
+        {f"{LC}.actors.owner": "record['assignee_id'] == context.userId"},
+        LOADER,
+        "actor 'owner': reads assignee_id, which",
+    ),
+    "guard reads an unknown field in brackets": (
+        {f"{LAUNCH}.guard": "original['priority'] == 'high'", f"{LAUNCH}.message": "m"},
+        LOADER,
+        "transition 'launch' guard: reads priority, which",
     ),
     "guard without message": ({f"{LAUNCH}.guard": "true"}, BOTH, "'guard' needs a 'message'"),
     "message without guard": ({f"{LAUNCH}.message": "m"}, BOTH, "'message' needs a 'guard'"),

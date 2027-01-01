@@ -39,6 +39,7 @@ def referenced_fields(
     - ``status == "active"`` reads ``status``.
     - ``record.status`` and ``original.status`` read ``status``; the evaluator
       treats both roots as records, so a change to ``status`` matters either way.
+    - ``record["status"]`` reads ``status`` too; the field in ``record[name]`` isn't known.
     - Function names are not fields: ``len(name) > 3`` reads ``name``.
     - Object-literal keys are not fields: ``exists("Contract", {"parentId": id})``
       reads ``id``.
@@ -65,6 +66,13 @@ def _walk(node: ASTNode, found: set[str], variables: frozenset[str]) -> None:
         else:
             _walk(node.object, found, variables)
     elif isinstance(node, IndexAccess):
+        if (
+            isinstance(node.object, Identifier)
+            and node.object.name in _RECORD_ROOTS
+            and isinstance(node.index, Literal)
+            and isinstance(node.index.value, str)
+        ):
+            found.add(node.index.value)
         _walk(node.object, found, variables)
         _walk(node.index, found, variables)
     elif isinstance(node, BinaryOp):

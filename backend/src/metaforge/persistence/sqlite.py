@@ -11,6 +11,7 @@ from metaforge.datasets import DatasetDefinition, ReadAccess
 from metaforge.datasets.check import Model
 from metaforge.metadata.loader import EntityModel, FieldDefinition
 from metaforge.core.types import get_storage_type
+from metaforge.persistence.adapter import UncommittedWork
 from metaforge.persistence.cascade import chunks, plan_delete
 from metaforge.persistence.datasets import (
     DatasetPage,
@@ -62,6 +63,7 @@ class SQLiteAdapter:
         self.conn: sqlite3.Connection | None = None
         self._sequence_service: SequenceService | None = None
         self._dataset_conditions = SQLiteConditions()
+        self._work = UncommittedWork()
 
     def connect(self) -> None:
         """Establish database connection."""
@@ -70,12 +72,23 @@ class SQLiteAdapter:
         self._dataset_conditions.register(self.conn)
         # Initialize sequence service
         self._sequence_service = SequenceService(self.conn)
+        self._finish_work(undone=True)
 
     def close(self) -> None:
         """Close database connection."""
         if self.conn:
             self.conn.close()
             self.conn = None
+        self._finish_work(undone=True)
+
+    def uncommitted_work(self) -> UncommittedWork:
+        """See ``PersistenceAdapter.uncommitted_work()``."""
+        return self._work
+
+    def _finish_work(self, *, undone: bool) -> None:
+        """Record how the current uncommitted work ended and start a fresh tracker."""
+        self._work.undone = undone
+        self._work = UncommittedWork()
 
     @contextmanager
     def undo_on_error(self, *, then_commit: bool = False) -> Iterator[None]:
@@ -86,13 +99,15 @@ class SQLiteAdapter:
         try:
             yield
             if then_commit:
-                self.conn.commit()  # fails when the file is locked, and leaves all pending
+                self.commit()  # fails when the file is locked, and leaves all pending
         except BaseException:
             if not within:
                 self.conn.rollback()  # holds nothing but this block's work
             elif self.conn.in_transaction:  # some errors end the transaction by themselves
                 self.conn.execute("ROLLBACK TO undo_on_error")
                 self.conn.execute("RELEASE undo_on_error")
+            else:
+                self._finish_work(undone=True)
             raise
         if within and self.conn.in_transaction:
             self.conn.execute("RELEASE undo_on_error")
@@ -154,7 +169,7 @@ class SQLiteAdapter:
         table_name = self._table_name(entity.name)
         sql = f"CREATE TABLE IF NOT EXISTS {table_name} ({', '.join(columns)})"
         self.conn.execute(sql)
-        self.conn.commit()
+        self.commit()
 
     def create(
         self,
@@ -178,12 +193,7 @@ class SQLiteAdapter:
         # Generate sequence-based ID if not provided
         pk = entity.primary_key
         if pk not in data or data[pk] is None:
-            data[pk] = self._sequence_service.next_id(
-                entity_name=entity.name,
-                abbreviation=entity.abbreviation,
-                scope=entity.scope,
-                tenant_id=tenant_id,
-            )
+            data[pk] = self.next_id(entity, tenant_id)
 
         # Add audit timestamps
         now = datetime.utcnow().isoformat()
@@ -203,7 +213,7 @@ class SQLiteAdapter:
 
         with self.undo_on_error():
             self.conn.execute(sql, values)
-        self.conn.commit()
+        self.commit()
 
         return self.get(entity, data[pk])
 
@@ -252,7 +262,7 @@ class SQLiteAdapter:
 
         with self.undo_on_error():
             self.conn.execute(sql, values)
-        self.conn.commit()
+        self.commit()
 
         return self.get(entity, id)
 
@@ -267,7 +277,7 @@ class SQLiteAdapter:
 
         with self.undo_on_error():
             cursor = self.conn.execute(sql, [id])
-        self.conn.commit()
+        self.commit()
 
         return cursor.rowcount > 0
 
@@ -279,12 +289,14 @@ class SQLiteAdapter:
         """Take the next id for an entity from its sequence. This commits."""
         if not self._sequence_service:
             raise RuntimeError("Database not connected")
-        return self._sequence_service.next_id(
+        value = self._sequence_service.next_id(
             entity_name=entity.name,
             abbreviation=entity.abbreviation,
             scope=entity.scope,
             tenant_id=tenant_id,
         )
+        self._finish_work(undone=False)
+        return value
 
     def create_no_commit(
         self,
@@ -302,12 +314,7 @@ class SQLiteAdapter:
 
         pk = entity.primary_key
         if pk not in data or data[pk] is None:
-            data[pk] = self._sequence_service.next_id(
-                entity_name=entity.name,
-                abbreviation=entity.abbreviation,
-                scope=entity.scope,
-                tenant_id=tenant_id,
-            )
+            data[pk] = self.next_id(entity, tenant_id)
 
         now = datetime.utcnow().isoformat()
         if "createdAt" in [f.name for f in entity.fields]:
@@ -387,12 +394,14 @@ class SQLiteAdapter:
         if not self.conn:
             raise RuntimeError("Database not connected")
         self.conn.commit()
+        self._finish_work(undone=False)
 
     def rollback(self) -> None:
         """Roll back the current transaction."""
         if not self.conn:
             raise RuntimeError("Database not connected")
         self.conn.rollback()
+        self._finish_work(undone=True)
 
     def handle_delete_relations(
         self,
@@ -669,7 +678,7 @@ class SQLiteAdapter:
             raise RuntimeError("Database not connected")
         table_name = self._table_name(entity_name)
         self.conn.execute(f"DROP TABLE IF EXISTS {table_name}")
-        self.conn.commit()
+        self.commit()
 
     def _table_name(self, entity_name: str) -> str:
         """Convert entity name to table name."""

@@ -10,6 +10,18 @@ from metaforge.metadata.loader import EntityModel
 from metaforge.persistence.datasets import DatasetPage
 
 
+class UncommittedWork:
+    """Outcome of the adapter's current uncommitted work.
+
+    A save takes the current instance right after writing its record. When the
+    transaction ends, the adapter sets ``undone`` and replaces it with a fresh
+    instance, so later commits or rollbacks do not overwrite how earlier work ended.
+    """
+
+    def __init__(self) -> None:
+        self.undone = False
+
+
 @runtime_checkable
 class PersistenceAdapter(Protocol):
     """Interface all persistence adapters must implement.
@@ -113,6 +125,10 @@ class PersistenceAdapter(Protocol):
 
     def has_uncommitted_work(self) -> bool:
         """Whether something was written and not yet committed; reading doesn't count."""
+        ...
+
+    def uncommitted_work(self) -> UncommittedWork:
+        """Return the outcome tracker for the adapter's current uncommitted work."""
         ...
 
     def undo_on_error(self, *, then_commit: bool = False) -> AbstractContextManager[None]:

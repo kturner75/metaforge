@@ -7,7 +7,14 @@ The states themselves stay on the field, as its options.
 This module only declares and checks them. ``available_transitions`` and
 ``apply_transition`` in validation/transitions.py list and make the moves, and
 ``validate_record`` refuses any other change of the field. The MetaForge server
-doesn't enforce lifecycles on its own saves yet.
+doesn't enforce lifecycles on its own saves yet. An app makes a move like this::
+
+    result = apply_transition(entity, stored, "launch", Actor("ann", "person"), query)
+    if result.ok:
+        with db.transaction():
+            # UPDATE ... WHERE id = :id AND status = :from_state; no row: roll back
+            save_if_still(result.log.from_state, result.record)
+            insert_log(result.log.to_dict())
 
 The shape rules are also in ``stateLifecycleDef`` and ``transitionDef`` in
 schemas/_defs.schema.json; change both together. The rest, which compares one part

@@ -92,7 +92,7 @@ def move(entity, record, name, actor=OWNER, query=DELEGATES, **kwargs):
     if result.ok:
         assert listed[name].ready and not listed[name].errors
     else:
-        assert all(e.message and e.severity is Severity.ERROR for e in result.errors)
+        assert all(e.message.strip() and e.severity is Severity.ERROR for e in result.errors)
         assert (result.record, result.log, result.effects) == (None, None, [])
         assert (name in listed) == (result.refusal == "not_ready")
     if name in listed:
@@ -337,6 +337,34 @@ def test_what_cannot_run_blocks_the_move(register, monkeypatch, changes, query, 
     result = move(_load(_campaign(changes)), stored(), "launch", query=query)
     assert result.refusal == "not_ready" and len(result.errors) == 1, result
     assert re.search(named, result.errors[0].message), result.errors
+
+
+@pytest.mark.parametrize("path", [f"{LAUNCH}.validators.0", "validators"])
+def test_a_factory_cannot_change_the_metadata(register, monkeypatch, path):
+    def factory(definition):
+        definition.params["nested"].append(definition.params.pop("field"))
+        return Check([])
+
+    monkeypatch.setitem(ValidatorRegistry._factories, "takes.params", factory)
+    config = {"type": "takes.params", "params": {"field": "owner_id", "nested": []}}
+    changes = {path: [config] if path == "validators" else config}
+    assert move(_load(_campaign(changes)), stored(), "launch").ok
+
+
+@pytest.mark.parametrize(
+    ("changes", "message", "expected"),
+    [
+        ({f"{LAUNCH}.guard": "false", f"{LAUNCH}.message": "{memo}"}, None, ("GUARD_FAILED", None)),
+        ({}, "", ("TOPIC", "owner_id")),
+        ({}, " {memo} ", ("TOPIC", "owner_id")),
+    ],
+)
+def test_a_blank_message_is_replaced(register, changes, message, expected):
+    found = [] if message is None else [ValidationError(message, "TOPIC", "owner_id")]
+    register("engram.launchChecklist", found)
+    result = move(_load(_campaign(changes)), stored(), "launch")
+    assert codes(result.errors) == [expected]
+    assert "'launch'" in result.errors[0].message
 
 
 def test_an_async_callback_is_the_callers_mistake(register):

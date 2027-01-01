@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -165,6 +165,10 @@ def apply_transition(
 ) -> TransitionResult:
     """Make one move on a record, and return what to save.
 
+    When a default's lookup can't run, the record as it would be saved isn't known, so
+    the move is refused with the guard's error, if any, and the default's, and the
+    validators and ordinary rules aren't run.
+
     Args:
         entity: The entity's metadata (``MetadataLoader.get_entity``).
         record: The stored record, with all its fields. Not modified.
@@ -208,12 +212,12 @@ def _decide(
 
     state = stored.get(lifecycle.field)
     if state not in transition.from_states:
-        return _refused("wrong_state", _wrong_state(lifecycle, transition, state))
+        return _refused(transition, "wrong_state", _wrong_state(lifecycle, transition, state))
 
     acted_as, why_not = _acting_as(entity, stored, lifecycle, transition, actor, caller)
     if acted_as is None:
         error = ValidationError(message=why_not, code="NOT_ALLOWED")
-        return _refused("not_allowed", error)
+        return _refused(transition, "not_allowed", error)
 
     errors = _check_guard(entity, stored, transition, caller)
     checked = _check_record(
@@ -226,7 +230,7 @@ def _decide(
     )
     errors += checked.errors
     if errors:
-        return _refused("not_ready", *errors, warnings=checked.warnings)
+        return _refused(transition, "not_ready", *errors, warnings=checked.warnings)
 
     return TransitionResult(
         ok=True,
@@ -251,10 +255,18 @@ def _decide(
 
 
 def _refused(
-    refusal: Refusal, *errors: ValidationError, warnings: list[ValidationError] | None = None
+    transition: Transition,
+    refusal: Refusal,
+    *errors: ValidationError,
+    warnings: list[ValidationError] | None = None,
 ) -> TransitionResult:
+    """A refusal; an error whose message turned out blank gets one that names the move."""
+    fallback = f"'{transition.name}' isn't possible now"
     return TransitionResult(
-        ok=False, refusal=refusal, errors=list(errors), warnings=warnings or []
+        ok=False,
+        refusal=refusal,
+        errors=[e if e.message.strip() else replace(e, message=fallback) for e in errors],
+        warnings=warnings or [],
     )
 
 
@@ -324,6 +336,6 @@ def _check_guard(
         message = f"The guard of '{transition.name}' couldn't run: {exc}"
         return [ValidationError(message=message, code="EXPRESSION_ERROR")]
     message = create_message_interpolator(entity).interpolate(
-        transition.message or f"'{transition.name}' isn't possible yet", stored, stored
+        transition.message or "", stored, stored
     )
     return [ValidationError(message=message, code="GUARD_FAILED")]

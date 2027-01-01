@@ -36,10 +36,11 @@ handler), where ``asyncio.run`` would refuse.
 
 from __future__ import annotations
 
+import copy
 import inspect
 import logging
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from metaforge.metadata.lifecycles import StateLifecycle, Transition
@@ -372,7 +373,9 @@ def _run_validators(
             if ctx.operation not in definition.on:
                 continue
             step = "create"
-            validator = ValidatorRegistry.create(definition)
+            # A copy, because a factory of the app may change what it gets
+            own = replace(definition, params=copy.deepcopy(definition.params))
+            validator = ValidatorRegistry.create(own)
             step = "run"
             found.extend(run_without_waiting(validator.validate(ctx, query_service)))
         except AsyncQueryCallbackError:

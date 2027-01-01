@@ -10,7 +10,7 @@ from typing import Any
 
 from metaforge.hooks.registry import HookRegistry
 from metaforge.hooks.types import HookContext, HookDefinition, HookResult
-from metaforge.validation.expressions import evaluate_bool
+from metaforge.validation.expressions import QueryFunctionError, rule_holds
 
 logger = logging.getLogger(__name__)
 
@@ -53,11 +53,19 @@ class HookService:
             # Evaluate when condition
             if definition.when:
                 try:
-                    if not evaluate_bool(
-                        definition.when, context.record, context.original
+                    if not rule_holds(
+                        definition.when,
+                        context.record,
+                        context.original,
+                        user_context=context.user_context,
+                        query_service=context.query_service,
                     ):
                         continue
-                except Exception:
+                except Exception as e:
+                    if isinstance(e, QueryFunctionError) and not is_after_commit:
+                        # Whether the hook had to run isn't known, so nothing is saved
+                        detail = "" if context.hidden_fields else f": {e}"
+                        return HookResult(abort=f"Hook '{definition.name}' failed{detail}")
                     # If condition can't be evaluated, skip this hook
                     logger.warning(
                         "Hook '%s' when condition failed to evaluate: %s",

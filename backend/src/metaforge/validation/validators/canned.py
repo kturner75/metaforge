@@ -21,9 +21,10 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from metaforge.validation.expressions import evaluate_bool
+from metaforge.validation.expressions import QueryFunctionError, rule_holds
 from metaforge.validation.registry import BaseValidator, ValidatorRegistry
 from metaforge.validation.types import (
+    AsyncQueryCallbackError,
     Operation,
     QueryService,
     Severity,
@@ -54,6 +55,35 @@ async def _link_in_reach(
     """
     in_reach = getattr(query, "link_in_reach", None)
     return in_reach is None or await in_reach(ctx, field, entity, key)
+
+
+# =============================================================================
+# Rules
+# =============================================================================
+
+
+def _holds(rule: str, ctx: ValidationContext, query: QueryService) -> bool:
+    return rule_holds(
+        rule,
+        ctx.record,
+        ctx.original_record,
+        user_context=ctx.user_context,
+        query_service=query,
+    )
+
+
+def _could_not_run(
+    ctx: ValidationContext, error: Exception, field: str | None
+) -> list[ValidationError]:
+    """What refuses a save over a rule whose answer isn't known, a warning's included."""
+    return [
+        ValidationError(
+            message=f"Expression evaluation failed{ctx.error_detail(error)}",
+            code="EXPRESSION_ERROR",
+            field=field,
+            severity=Severity.ERROR,
+        )
+    ]
 
 
 # =============================================================================
@@ -272,13 +302,7 @@ class ExpressionValidator(BaseValidator):
         query: QueryService,
     ) -> list[ValidationError]:
         try:
-            result = evaluate_bool(
-                self.rule,
-                ctx.record,
-                ctx.original_record,
-            )
-
-            if not result:
+            if not _holds(self.rule, ctx, query):
                 return [
                     ValidationError(
                         message=self.message,
@@ -288,16 +312,11 @@ class ExpressionValidator(BaseValidator):
                     )
                 ]
 
+        except AsyncQueryCallbackError:
+            raise  # the host's bug, not a validation result
         except Exception as e:
             # Expression evaluation failed - treat as validation error
-            return [
-                ValidationError(
-                    message=f"Expression evaluation failed{ctx.error_detail(e)}",
-                    code="EXPRESSION_ERROR",
-                    field=self.field,
-                    severity=Severity.ERROR,
-                )
-            ]
+            return _could_not_run(ctx, e, self.field)
 
         return []
 
@@ -443,11 +462,11 @@ class ConditionalRequiredValidator(BaseValidator):
     ) -> list[ValidationError]:
         # Check if condition is met
         try:
-            condition_met = evaluate_bool(
-                self.when,
-                ctx.record,
-                ctx.original_record,
-            )
+            condition_met = _holds(self.when, ctx, query)
+        except AsyncQueryCallbackError:
+            raise
+        except QueryFunctionError as e:
+            return _could_not_run(ctx, e, self.field)
         except Exception:
             # If condition can't be evaluated, skip this validation
             return []
@@ -527,13 +546,12 @@ class ImmutableValidator(BaseValidator):
         # Check optional condition
         if self.when:
             try:
-                condition_met = evaluate_bool(
-                    self.when,
-                    ctx.record,
-                    ctx.original_record,
-                )
-                if not condition_met:
+                if not _holds(self.when, ctx, query):
                     return []
+            except AsyncQueryCallbackError:
+                raise
+            except QueryFunctionError as e:
+                return _could_not_run(ctx, e, None)
             except Exception:
                 return []
 

@@ -9,7 +9,7 @@ Categories:
 - Math: abs, round, floor, ceil, min, max
 - Collection: contains, size, first, last
 - Logic: coalesce, if
-- Query: exists, count (server-only, no implementation here)
+- Query: exists, count, lookup (read records; the evaluator runs them)
 """
 
 import re
@@ -746,13 +746,13 @@ def _register_logic_functions() -> None:
 
 
 # -----------------------------------------------------------------------------
-# Query Functions (Server-only, no implementation)
+# Query Functions (they read records, so a browser can't run them)
 # -----------------------------------------------------------------------------
 
 
 def _register_query_functions() -> None:
-    """Register query functions. These have no implementation as they require
-    a QueryService context to be injected at evaluation time."""
+    """Register query functions. The evaluator answers them through the query
+    service of the rule, so there is no implementation to register."""
 
     FunctionRegistry.register(
         FunctionDefinition(
@@ -769,7 +769,7 @@ def _register_query_functions() -> None:
                 'exists("Contract", {"parentId": id, "status": "active"})',
                 '!exists("Order", {"customerId": id, "status": "pending"})',
             ],
-            implementation=None,  # Injected at runtime
+            implementation=None,
         )
     )
 

@@ -100,11 +100,21 @@ class ValidationContext:
         return "" if self.hidden_fields else f": {error}"
 
 
+class AsyncQueryCallbackError(TypeError):
+    """The host passed an async ``query`` callback to the sync entry point."""
+
+
 class QueryService(Protocol):
     """Protocol for data access during validation.
 
     Validators that need to query the database (e.g., uniqueness checks,
-    reference validation) receive this service as a dependency.
+    reference validation) receive this service as a dependency. So do the rules
+    that call count(), exists() or lookup(). Those run without an event loop, so
+    for them ``query`` may not wait on anything.
+
+    A service can treat rules in its own way with two optional methods:
+    ``check_rule_names(entity, fields)``, which raises for a name it doesn't know,
+    and ``query_for_rule(entity, filter, tenant_id)``, used instead of ``query``.
     """
 
     async def query(

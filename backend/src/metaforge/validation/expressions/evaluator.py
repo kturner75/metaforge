@@ -4,12 +4,13 @@ Walks the AST and computes the result against an evaluation context
 containing record data, original values, and registered functions.
 """
 
+from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Callable
 
-from metaforge.validation.expressions.functions import FunctionRegistry
+from metaforge.validation.expressions.functions import QUERY_FUNCTIONS, FunctionRegistry
 from metaforge.validation.expressions.parser import (
     ASTNode,
     ArrayLiteral,
@@ -24,11 +25,25 @@ from metaforge.validation.expressions.parser import (
     UnaryOp,
     parse,
 )
+from metaforge.validation.types import AsyncQueryCallbackError, UserContext
 
 
 class EvaluationError(Exception):
     """Error during expression evaluation."""
     pass
+
+
+class QueryFunctionError(EvaluationError):
+    """A rule called count(), exists() or lookup(), and the call couldn't run.
+
+    Whatever the rule decides, it isn't known, so this is never skipped over the
+    way other failures of a condition or a default are.
+
+    Attributes:
+        field: The field of the default the rule belongs to, if it is one
+    """
+
+    field: str | None = None
 
 
 @dataclass
@@ -40,12 +55,14 @@ class EvaluationContext:
         original: The original record (for updates), or None for creates
         variables: Additional variables available in expressions
         query_service: Service for query functions (exists, count, lookup)
+        tenant_id: The caller's tenant, which limits what those functions reach
     """
 
     record: dict[str, Any]
     original: dict[str, Any] | None = None
     variables: dict[str, Any] = field(default_factory=dict)
-    query_service: Any = None  # QueryService protocol, but avoiding import
+    query_service: Any = None  # QueryService
+    tenant_id: str | None = None
 
 
 class Evaluator:
@@ -59,6 +76,7 @@ class Evaluator:
 
     def __init__(self, context: EvaluationContext):
         self.context = context
+        self._looked_up = False  # whether lookup() has returned a value
 
     def evaluate(self, node: ASTNode) -> Any:
         """Evaluate an AST node and return the result."""
@@ -204,7 +222,7 @@ class Evaluator:
                 return None
             if isinstance(operand, (int, float, Decimal)):
                 return -operand
-            raise EvaluationError(f"Cannot negate non-numeric value: {operand}")
+            raise EvaluationError(f"Cannot negate non-numeric value: {self._shown(operand)}")
 
         raise EvaluationError(f"Unknown unary operator: {node.operator}")
 
@@ -218,32 +236,95 @@ class Evaluator:
 
         func_def = FunctionRegistry.get(func_name)
 
+        if func_def.implementation is None:
+            if func_name in QUERY_FUNCTIONS:
+                return self._call_query_function(node)
+            raise EvaluationError(f"Function {func_name} has no implementation")
+
         # Evaluate arguments
         args = [self.evaluate(arg) for arg in node.arguments]
-
-        # Query functions need special handling
-        if func_def.implementation is None:
-            return self._call_query_function(func_name, args)
 
         # Call the function
         try:
             return func_def.implementation(*args)
         except Exception as e:
-            raise EvaluationError(f"Error calling {func_name}: {e}")
+            raise EvaluationError(f"Error calling {func_name}: {self._shown(e)}")
 
-    def _call_query_function(self, name: str, args: list[Any]) -> Any:
+    def _call_query_function(self, node: FunctionCall) -> Any:
         """Call a query function (exists, count, lookup)."""
-        if self.context.query_service is None:
-            raise EvaluationError(
-                f"Query function '{name}' requires a QueryService but none was provided"
-            )
+        name = node.name
+        try:
+            args = [self.evaluate(arg) for arg in node.arguments]
+            size = 3 if name == "lookup" else 2
+            if len(args) != size:
+                raise EvaluationError(f"it takes {size} arguments, not {len(args)}")
+            entity, *looked_up, conditions = args
+            rows = self._matching_rows(entity, looked_up, conditions, node.arguments[-1])
+            if name == "count":
+                return len(rows)
+            if name == "exists":
+                return len(rows) > 0
+            if not rows:
+                return None
+            if len(rows) > 1:
+                raise EvaluationError(f"{len(rows)} {entity} records match, and it needs one")
+            if looked_up[0] not in rows[0]:
+                raise EvaluationError(f"{entity} has no field '{looked_up[0]}'")
+            value = rows[0][looked_up[0]]
+            self._looked_up = self._looked_up or value is not None
+            return value
+        except (QueryFunctionError, AsyncQueryCallbackError):
+            raise
+        except Exception as e:
+            raise QueryFunctionError(f"{name}() couldn't run: {e}") from e
 
-        # This would be async in the actual implementation
-        # For now, we'll raise an error indicating it needs async handling
-        raise EvaluationError(
-            f"Query function '{name}' must be called asynchronously. "
-            "Use evaluate_async() instead."
-        )
+    def _matching_rows(
+        self, entity: Any, looked_up: list[Any], conditions: Any, written: ASTNode
+    ) -> list[dict[str, Any]]:
+        """The records a query function's filter matches, within the caller's reach.
+
+        A null the rule spells out is refused, because it reads as "is empty". A
+        null that a field turns out to hold matches nothing.
+        """
+        if not isinstance(conditions, dict):
+            raise EvaluationError("the filter must be an object of field names and values")
+        if not all(isinstance(name, str) for name in (entity, *looked_up, *conditions)):
+            raise EvaluationError("the names of the entity and its fields must be text")
+        spelled_out = written.pairs if isinstance(written, ObjectLiteral) else {}
+        for name, value in conditions.items():
+            if isinstance(value, (list, tuple, set, frozenset, dict)):
+                raise EvaluationError(f"the filter needs a single value for '{name}'")
+            if value is None and isinstance(spelled_out.get(name), Literal):
+                raise EvaluationError(f"the filter can't compare '{name}' with null")
+
+        service, tenant_id = self.context.query_service, self.context.tenant_id
+        if service is None:
+            raise EvaluationError("there is nothing to read records with here")
+        check_names = getattr(service, "check_rule_names", None)
+        if check_names is not None:
+            check_names(entity, [*looked_up, *conditions])
+        if any(value is None for value in conditions.values()):
+            return []
+        query = getattr(service, "query_for_rule", service.query)
+        filter = {
+            "and": [
+                # Dates are stored as ISO text, and today() gives a date
+                {
+                    "field": name,
+                    "op": "eq",
+                    "value": value.isoformat() if isinstance(value, date) else value,
+                }
+                for name, value in conditions.items()
+            ]
+        }
+        return list(run_without_waiting(query(entity, filter, tenant_id)))
+
+    def _shown(self, detail: Any) -> Any:
+        """What an error may quote: nothing once the rule has read another record.
+
+        The caller may not be allowed to read the value that lookup() returned.
+        """
+        return "(not shown, the rule uses lookup())" if self._looked_up else detail
 
     def _eval_arrayliteral(self, node: ArrayLiteral) -> list[Any]:
         """Evaluate an array literal."""
@@ -481,8 +562,11 @@ def evaluate_bool(
 
     Convenience wrapper that ensures a boolean result.
     """
-    result = evaluate(expression, record, original, variables)
+    return _truth(evaluate(expression, record, original, variables))
 
+
+def _truth(result: Any) -> bool:
+    """Whether the result of a condition counts as true."""
     if result is None:
         return False
     if isinstance(result, bool):
@@ -494,3 +578,78 @@ def evaluate_bool(
     if isinstance(result, (list, tuple, dict)):
         return len(result) > 0
     return True
+
+
+# -----------------------------------------------------------------------------
+# Rules: expressions that run while a record is saved or deleted
+# -----------------------------------------------------------------------------
+
+
+def evaluate_rule(
+    expression: str,
+    record: dict[str, Any],
+    original: dict[str, Any] | None = None,
+    *,
+    user_context: UserContext | None = None,
+    query_service: Any = None,
+) -> Any:
+    """Evaluate an expression that belongs to a save or a delete.
+
+    On top of ``evaluate()``, such a rule can read who is asking (``context.userId``,
+    ``context.tenantId``, ``context.roles``) and other records (``count()``,
+    ``exists()``, ``lookup()``). ``context`` is always the caller, never a field of
+    that name; without a caller it holds null, null and an empty list.
+
+    Args:
+        expression: The expression string to evaluate
+        record: The current record data
+        original: Original record data (for updates)
+        user_context: The caller
+        query_service: The ``QueryService`` that reads other records
+
+    Raises:
+        QueryFunctionError: if a call to count(), exists() or lookup() couldn't run
+    """
+    user = user_context or UserContext()
+    caller = {"userId": user.user_id, "tenantId": user.tenant_id, "roles": list(user.roles or [])}
+    context = EvaluationContext(
+        record=record,
+        original=original,
+        variables={"context": caller},
+        query_service=query_service,
+        tenant_id=user.tenant_id,
+    )
+    return Evaluator(context).evaluate(parse(expression))
+
+
+def rule_holds(
+    expression: str,
+    record: dict[str, Any],
+    original: dict[str, Any] | None = None,
+    *,
+    user_context: UserContext | None = None,
+    query_service: Any = None,
+) -> bool:
+    """``evaluate_rule()`` for a condition."""
+    return _truth(
+        evaluate_rule(
+            expression, record, original, user_context=user_context, query_service=query_service
+        )
+    )
+
+
+def run_without_waiting(coro: Coroutine[Any, Any, Any]) -> Any:
+    """The result of a coroutine that never suspends; fail clearly if it does.
+
+    Query services are async, but the ones here never wait on anything, so each
+    call finishes on its first step. That also works inside a running event loop.
+    """
+    try:
+        coro.send(None)
+    except StopIteration as done:
+        return done.value
+    coro.close()
+    raise RuntimeError(
+        "Something here waited on an event loop; rules and validate_record "
+        "support only a query service that answers right away"
+    )

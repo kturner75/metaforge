@@ -6,10 +6,11 @@ Defines the core data structures for the entity lifecycle hook system:
 - HookResult: return value from hook functions
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Any
 
-from metaforge.validation.types import Operation, UserContext
+from metaforge.validation.types import Operation, QueryService, UserContext
 
 
 @dataclass
@@ -57,6 +58,9 @@ class HookContext:
         changes: Dict of changed fields (update only, None for create)
         user_context: Auth context (userId, tenantId, roles)
         services: Service accessor for hooks needing DB access
+        query_service: Answers count(), exists() and lookup() in a hook's ``when``,
+            from the database the record is saved in
+        hidden_fields: Fields the user may not read; never put their values in a message
     """
 
     entity_name: str
@@ -66,6 +70,8 @@ class HookContext:
     changes: dict[str, Any] | None = None
     user_context: UserContext | None = None
     services: Any = None  # HookServices instance (avoids circular import)
+    query_service: QueryService | None = None
+    hidden_fields: Collection[str] = ()
 
 
 @dataclass

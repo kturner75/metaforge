@@ -8,8 +8,15 @@ from typing import TYPE_CHECKING, Any
 
 from metaforge.metadata.loader import account_entity
 from metaforge.validation import UserContext
+from metaforge.validation.expressions.functions import QUERY_FUNCTIONS
 from metaforge.validation.expressions.lexer import LexerError
-from metaforge.validation.expressions.parser import ASTNode, Identifier, ParseError, parse
+from metaforge.validation.expressions.parser import (
+    ASTNode,
+    FunctionCall,
+    Identifier,
+    ParseError,
+    parse,
+)
 
 if TYPE_CHECKING:
     from metaforge.metadata.loader import EntityModel, FieldDefinition, MetadataLoader
@@ -433,22 +440,27 @@ def _clock_rules(entity_model: EntityModel, name: str) -> list[str]:
 
 
 def _reads_data(expression: str) -> bool:
-    """Whether an expression reads a field, a whole record or the user context."""
+    """Whether an expression reads a field, a record, other records or the user context."""
     try:
-        return _has_identifier(parse(expression))
+        return _names_data(parse(expression))
     except (LexerError, ParseError):
         return True
 
 
-def _has_identifier(node: Any) -> bool:
-    """Whether a parsed expression names anything but functions, at any depth."""
+def _names_data(node: Any) -> bool:
+    """Whether a parsed expression names anything but functions, at any depth.
+
+    The functions that read records count as well.
+    """
     if isinstance(node, Identifier):
         return True
+    if isinstance(node, FunctionCall) and node.name in QUERY_FUNCTIONS:
+        return True
     if isinstance(node, ASTNode):
-        return any(_has_identifier(child) for child in vars(node).values())
+        return any(_names_data(child) for child in vars(node).values())
     if isinstance(node, dict):
-        return any(_has_identifier(child) for child in node.values())
-    return isinstance(node, list) and any(_has_identifier(child) for child in node)
+        return any(_names_data(child) for child in node.values())
+    return isinstance(node, list) and any(_names_data(child) for child in node)
 
 
 def apply_field_write_policy(

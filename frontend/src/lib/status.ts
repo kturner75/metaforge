@@ -7,6 +7,7 @@
  * The backend mirrors the needs-action order in metadata/status.py.
  */
 
+import { andFilters } from './filters'
 import type {
   EntityMetadata,
   FieldMetadata,
@@ -151,21 +152,12 @@ export function statusCondition(
   return closed.length ? { field: filter.field.name, operator: 'notIn', value: closed } : null
 }
 
-/**
- * Add a condition to a filter. The query API takes one level of conditions, so a filter whose
- * top level is "or" can't take another "and" condition: such a view shows no status filter.
- */
-export function canAddCondition(filter: FilterGroup | undefined): boolean {
-  return !filter || filter.operator !== 'or' || filter.conditions.length <= 1
-}
-
+/** Add a condition to a filter so a record has to match both. */
 export function withCondition(
   filter: FilterGroup | undefined,
   condition: FilterCondition | null,
 ): FilterGroup | undefined {
-  if (!condition) return filter
-  if (!filter) return { operator: 'and', conditions: [condition] }
-  return { operator: 'and', conditions: [...filter.conditions, condition] }
+  return andFilters(filter, condition ? { operator: 'and', conditions: [condition] } : undefined)
 }
 
 /** The needs-action sort a view gets when it declares no sort of its own. */

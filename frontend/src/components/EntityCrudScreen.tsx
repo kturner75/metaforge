@@ -16,6 +16,7 @@ import { useMemo, useCallback, useState } from 'react'
 import { useParams, useLocation, useNavigate } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { FilterGroup } from '@/lib/types'
+import { andFilters } from '@/lib/filters'
 import { getRouteBySlug } from '@/lib/routeConfig'
 import { useEntityMetadata, useEntity } from '@/hooks/useApi'
 import { useEntityCrud } from '@/hooks/useEntityCrud'
@@ -169,11 +170,7 @@ export function EntityCrudScreen() {
   const listConfig: ConfigBase | null = useMemo(() => {
     const base = screenListConfig ?? resolvedGridConfig ?? (gridConfigError ? autoConfig(entityName, 'query', 'grid') : null)
     if (!base || !drilldownFilter) return base
-    // Merge drilldown filter with any existing filter from the config
-    const existingFilter = base.dataConfig?.filter
-    const mergedFilter: FilterGroup = existingFilter
-      ? { operator: 'and', conditions: [...existingFilter.conditions, ...drilldownFilter.conditions] }
-      : drilldownFilter
+    const mergedFilter = andFilters(base.dataConfig?.filter, drilldownFilter)
     return { ...base, dataConfig: { ...base.dataConfig, filter: mergedFilter } }
   }, [screenListConfig, resolvedGridConfig, gridConfigError, entityName, drilldownFilter])
 

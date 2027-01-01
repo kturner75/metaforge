@@ -302,8 +302,11 @@ def _acting_as(
         except AsyncQueryCallbackError:
             raise
         except Exception as exc:  # it matches nobody, but another name still can
-            failed.append(f"the check for {name} couldn't run: {exc}")
-            logger.warning("%s transition %s: %s", entity.name, transition.name, failed[-1])
+            # Why goes only to the log: it can quote a record the actor may not read.
+            failed.append(f"the check for {name} couldn't run")
+            logger.warning(
+                "%s transition %s: %s: %s", entity.name, transition.name, failed[-1], exc
+            )
     return None, "; ".join([allowed, *failed])
 
 

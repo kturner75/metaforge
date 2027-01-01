@@ -215,7 +215,7 @@ AGENTS = {f"{LAUNCH}.kinds": ["agent"]}
     ],
 )
 def test_who_may_make_a_move(register, changes, actor, acted_as):
-    record = stored(owner_id=actor.id if changes is BROKEN else None)
+    record = stored(owner_id=actor.id if changes is BROKEN or actor.id == "" else None)
     result = move(_load(_campaign(changes)), record, "launch", actor)
     if acted_as:
         assert result.log.acted_as == acted_as

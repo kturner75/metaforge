@@ -5,7 +5,6 @@ import {
   TONES,
   actionOrderedOptions,
   activeStatus,
-  canAddCondition,
   needsActionSort,
   resolveStatusFilter,
   statusCondition,
@@ -162,11 +161,19 @@ describe('filter and sort', () => {
     expect(withCondition(base, null)).toBe(base)
   })
 
-  it('skips views whose filter is an "or" of several conditions', () => {
-    const c = { field: 'a', operator: 'eq', value: 1 }
-    expect(canAddCondition(undefined)).toBe(true)
-    expect(canAddCondition({ operator: 'or', conditions: [c] })).toBe(true)
-    expect(canAddCondition({ operator: 'or', conditions: [c, c] })).toBe(false)
+  it('keeps an "or" view filter nested when narrowing by a picked status', () => {
+    const plain = { field: statusField, hideClosed: false }
+    const orBase = {
+      operator: 'or' as const,
+      conditions: [
+        { field: 'name', operator: 'eq', value: 'a' },
+        { field: 'name', operator: 'eq', value: 'b' },
+      ],
+    }
+    expect(withCondition(orBase, statusCondition(plain, 'lead'))).toEqual({
+      operator: 'and',
+      conditions: [orBase, { field: 'status', operator: 'eq', value: 'lead' }],
+    })
   })
 
   it('sorts by needs action when the view declares no sort', () => {

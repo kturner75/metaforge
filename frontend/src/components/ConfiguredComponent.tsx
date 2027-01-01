@@ -23,7 +23,6 @@ import { useAggregateQuery, useEntityMetadata } from '@/hooks/useApi'
 import { StatusFilter } from '@/components/StatusFilter'
 import {
   activeStatus,
-  canAddCondition,
   needsActionSort,
   resolveStatusFilter,
   statusCondition,
@@ -31,6 +30,7 @@ import {
   withCondition,
   type StatusFilterSetting,
 } from '@/lib/status'
+import { andFilters } from '@/lib/filters'
 import type { ConfigBase, DataConfig } from '@/lib/viewTypes'
 import type { FilterGroup } from '@/lib/types'
 import type { ValidationErrorBody } from '@/lib/api'
@@ -94,16 +94,15 @@ export function ConfiguredComponent({ config, parentContext, compact, onRowClick
     // Merge contextFilter: when a parent context is provided and the config declares
     // a contextFilter field, inject an eq condition into the filter.
     if (base.contextFilter && parentContext) {
-      const contextCondition = {
-        field: base.contextFilter.field,
-        operator: 'eq',
-        value: parentContext.recordId,
+      const contextFilter: FilterGroup = {
+        operator: 'and',
+        conditions: [{
+          field: base.contextFilter.field,
+          operator: 'eq',
+          value: parentContext.recordId,
+        }],
       }
-      const existingFilter = base.filter
-      const merged: FilterGroup = existingFilter
-        ? { operator: 'and', conditions: [...existingFilter.conditions, contextCondition] }
-        : { operator: 'and', conditions: [contextCondition] }
-      base.filter = merged
+      base.filter = andFilters(base.filter, contextFilter)
     }
 
     return base
@@ -121,14 +120,14 @@ export function ConfiguredComponent({ config, parentContext, compact, onRowClick
   const [pickedStatus, setPickedStatus] = useState<string | null>(null)
   const statusFilter = useMemo(
     () =>
-      isQuery && canAddCondition(dataConfig.filter)
+      isQuery
         ? resolveStatusFilter(
             config.style,
             mergedStyleConfig.statusFilter as StatusFilterSetting,
             entityMetadata,
           )
         : null,
-    [isQuery, dataConfig.filter, config.style, mergedStyleConfig.statusFilter, entityMetadata],
+    [isQuery, config.style, mergedStyleConfig.statusFilter, entityMetadata],
   )
   const countsRequest = useMemo(
     () => ({

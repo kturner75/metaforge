@@ -80,6 +80,9 @@ an empty ``and`` list asks for every record, dates come as ISO text, and
 ``tenant_id`` is the caller's tenant whatever the entity. Return only records that
 tenant can reach, each with the field that ``lookup()`` asks for, and raise for an
 entity or field you don't have: the rule then counts as one that couldn't run.
+The callback isn't told which field ``lookup()`` asks for, so one the entity doesn't
+have is refused as soon as a record matches, and gives null when none does. The
+server compares a text such as ``"5"`` as a number for a number field.
 """
 
 

@@ -77,6 +77,8 @@ class Evaluator:
     def __init__(self, context: EvaluationContext):
         self.context = context
         self._looked_up = False  # whether lookup() has returned a value
+        # Each object the rule spells out with a null in it, and the names of those fields
+        self._written_nulls: list[tuple[dict[str, Any], set[str]]] = []
 
     def evaluate(self, node: ASTNode) -> Any:
         """Evaluate an AST node and return the result."""
@@ -259,7 +261,7 @@ class Evaluator:
             if len(args) != size:
                 raise EvaluationError(f"it takes {size} arguments, not {len(args)}")
             entity, *looked_up, conditions = args
-            rows = self._matching_rows(entity, looked_up, conditions, node.arguments[-1])
+            rows = self._matching_rows(entity, looked_up, conditions)
             if name == "count":
                 return len(rows)
             if name == "exists":
@@ -276,10 +278,10 @@ class Evaluator:
         except (QueryFunctionError, AsyncQueryCallbackError):
             raise
         except Exception as e:
-            raise QueryFunctionError(f"{name}() couldn't run: {e}") from e
+            raise QueryFunctionError(f"{name}() couldn't run: {self._shown(e)}") from e
 
     def _matching_rows(
-        self, entity: Any, looked_up: list[Any], conditions: Any, written: ASTNode
+        self, entity: Any, looked_up: list[Any], conditions: Any
     ) -> list[dict[str, Any]]:
         """The records a query function's filter matches, within the caller's reach.
 
@@ -290,11 +292,11 @@ class Evaluator:
             raise EvaluationError("the filter must be an object of field names and values")
         if not all(isinstance(name, str) for name in (entity, *looked_up, *conditions)):
             raise EvaluationError("the names of the entity and its fields must be text")
-        spelled_out = written.pairs if isinstance(written, ObjectLiteral) else {}
+        nulls = next((names for obj, names in self._written_nulls if obj is conditions), ())
         for name, value in conditions.items():
             if isinstance(value, (list, tuple, set, frozenset, dict)):
                 raise EvaluationError(f"the filter needs a single value for '{name}'")
-            if value is None and isinstance(spelled_out.get(name), Literal):
+            if name in nulls:
                 raise EvaluationError(f"the filter can't compare '{name}' with null")
 
         service, tenant_id = self.context.query_service, self.context.tenant_id
@@ -332,7 +334,15 @@ class Evaluator:
 
     def _eval_objectliteral(self, node: ObjectLiteral) -> dict[str, Any]:
         """Evaluate an object literal."""
-        return {key: self.evaluate(value) for key, value in node.pairs.items()}
+        result = {key: self.evaluate(value) for key, value in node.pairs.items()}
+        nulls = {
+            key
+            for key, value in node.pairs.items()
+            if isinstance(value, Literal) and value.value is None
+        }
+        if nulls:
+            self._written_nulls.append((result, nulls))
+        return result
 
     # -------------------------------------------------------------------------
     # Helper methods

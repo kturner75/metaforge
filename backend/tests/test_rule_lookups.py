@@ -124,6 +124,9 @@ TRUE = [
     # A null that comes out of a field matches nothing, though Old has no parent either
     'count("Category", {"parentId": parentId}) == 0',
     '!exists("Category", {"id": id}) && lookup("Category", "name", {"id": id}) == null',
+    # Only the filter that is used counts
+    'count("Company", if(parentId == null, {"name": "Zeta"}, {"name": null})) == 1',
+    'count("Company", if(parentId == null, {"name": parentId}, {"name": null})) == 0',
     # More than a page; and not the new record itself
     'count("Category", {"description": today()}) == 60 && count("Category", {"name": "New"}) == 0',
     'count("Category", {"sortOrder": 2 + 3}) == 1',
@@ -195,6 +198,9 @@ BROKEN = [
     'lookup("Company", 5, {"name": "Acme"}) == null',
     'count("Company") == 2',
     'lookup("Company", {"name": "Acme"}) == null',
+    # A null in the filter that is used, however it gets there
+    'count("Company", if(true, {"name": null}, {"name": "Zeta"})) == 0',
+    'count("Company", first([{"name": null}])) == 0',
 ]
 
 
@@ -247,6 +253,32 @@ def test_a_message_never_quotes_what_the_caller_cannot_read(caller, monkeypatch)
     monkeypatch.setattr(model, "permissions", EntityPermissions(field_policies=policies))
     be(caller, "user", caller.a)
     assert refused(caller, "required", {"name": "Changed"}) == "Expression evaluation failed"
+
+
+NOTES = 'lookup("Company", "notes", {"name": "Acme"})'
+QUOTING = [
+    f"exists({NOTES}, {{}})",
+    f'lookup("Company", {NOTES}, {{"name": "Zeta"}}) == null',
+]
+
+
+@pytest.fixture
+def noted(caller, monkeypatch):
+    """Acme has notes that the caller's role can't read."""
+    company = caller.loader.get_entity("Company")
+    caller.db.update(company, caller.acme, {"notes": "reserved-note"})
+    policies = {"notes": FieldPermissions(read="manager", write="manager")}
+    monkeypatch.setattr(company, "permissions", EntityPermissions(field_policies=policies))
+    be(caller, "user", caller.a)
+    return caller
+
+
+@pytest.mark.parametrize("place", ["warning", "default"])
+@pytest.mark.parametrize("rule", QUOTING)
+def test_a_message_never_quotes_what_was_looked_up(noted, monkeypatch, place, rule):
+    put(noted.loader.get_entity("Category"), monkeypatch, place, rule)
+    message = refused(noted, place, {"name": "Changed"})
+    assert "couldn't run" in message and "reserved" not in message
 
 
 def test_another_failure_still_skips_a_default(caller, monkeypatch):
@@ -325,6 +357,14 @@ def test_a_hooks_condition_that_could_not_run(caller, hooked, monkeypatch, caplo
     monkeypatch.setattr(caller.loader.get_entity("Category"), "permissions", hidden)
     be(caller, "manager", caller.a)
     assert send()["errors"][0]["message"] == "Hook 'mf073' failed"
+
+
+@pytest.mark.parametrize("rule", QUOTING)
+def test_a_hooks_message_never_quotes_what_was_looked_up(noted, hooked, rule):
+    hooked("beforeSave", rule)
+    (error,) = save(noted, "Category", {"name": "New"})[1]["errors"]
+    assert error["code"] == "HOOK_ABORT" and "couldn't run" in error["message"]
+    assert "reserved" not in error["message"]
 
 
 def test_a_drafts_hook_reads_from_the_draft_database(caller, hooked, monkeypatch):

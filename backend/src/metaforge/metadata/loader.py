@@ -156,7 +156,8 @@ class EntityModel:
     description: str = ""
     # Host-owned metadata keyed by namespace; MetaForge never interprets it.
     extensions: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Declared state lifecycles by name (MF-ADR-0023); nothing enforces them yet.
+    # State lifecycles by name (MF-ADR-0023). validate_record and apply_transition
+    # enforce them; the server's own saves don't yet.
     lifecycles: dict[str, StateLifecycle] = field(default_factory=dict)
 
     def extension(self, namespace: str) -> dict[str, Any]:

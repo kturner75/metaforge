@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import sys
 from pathlib import Path
 from typing import Any
@@ -117,10 +118,14 @@ def _second(**changes: Any) -> dict:
     return {"field": "billing", "initial": "unpaid", "transitions": [move], **changes}
 
 
+def _move(start: str, end: str) -> dict:
+    return {"name": f"{start}_to_{end}", "from": start, "to": end, "by": ["user"]}
+
+
 BILLING = {
     "name": "billing",
     "type": "picklist",
-    "options": [{"value": "unpaid", "label": "Unpaid"}, {"value": "paid", "label": "Paid"}],
+    "options": [{"value": "unpaid", "label": "Unpaid"}, {"value": "paid", "label": "Paid", "closed": True}],
 }
 
 
@@ -188,8 +193,9 @@ RIGHT = {
     "roles in by": {f"{LAUNCH}.by": ["readonly", "user", "manager", "admin", "owner"]},
     "no actors": {
         f"{LC}.actors": GONE,
-        f"{LC}.transitions": [{"name": "go", "from": "draft", "to": "draft", "by": ["user"]}],
+        **{f"{LC}.transitions.{i}.by": ["user"] for i in (0, 1, 2, 4)},
     },
+    "a move to the same state": {f"{LC}.transitions.5": _move("draft", "draft")},
     "every kind": {f"{LAUNCH}.kinds": ["person", "agent", "system"]},
     "guard on a block field, record and original": {
         "includes": [{"block": "Owned"}],
@@ -378,6 +384,74 @@ def test_mistakes(tmp_path, changes, refused_by, message):
     assert str(error.value).startswith("entity 'Campaign'")
     assert message in str(error.value)
     assert _schema_accepts(tmp_path, doc) == (refused_by == LOADER)
+
+
+OPTION, MOVE = "fields.2.options", f"{LC}.transitions"
+PAUSED = {"value": "paused", "label": "Paused"}
+HELD = {"value": "held", "label": "Held"}
+CLOSED = {**PAUSED, "closed": True}
+
+# name: (changes to the example, states without a way out, states without a way in)
+STATES_WITHOUT_MOVES: dict[str, tuple[dict[str, Any], str, str]] = {
+    "the example": ({}, "", ""),
+    "no moves": ({f"{OPTION}.6": PAUSED}, "paused", "paused"),
+    "two without moves": (
+        {f"{OPTION}.6": PAUSED, f"{OPTION}.7": HELD},
+        "paused, held",
+        "paused, held",
+    ),
+    "only a way out": (
+        {f"{OPTION}.6": PAUSED, f"{MOVE}.5": _move("paused", "draft")}, "", "paused"
+    ),
+    "only a way in": ({f"{OPTION}.6": PAUSED, f"{MOVE}.5": _move("draft", "paused")}, "paused", ""),
+    "closed with a way in": (
+        {f"{OPTION}.6": CLOSED, f"{MOVE}.5": _move("draft", "paused")}, "", ""
+    ),
+    "closed with a way in and out": (
+        {
+            f"{OPTION}.6": CLOSED,
+            f"{MOVE}.5": _move("draft", "paused"),
+            f"{MOVE}.6": _move("paused", "draft"),
+        },
+        "",
+        "",
+    ),
+    "closed with no way in": ({f"{OPTION}.6": CLOSED}, "", "paused"),
+    "only a move to itself": (
+        {f"{OPTION}.6": PAUSED, f"{MOVE}.5": _move("paused", "paused")}, "paused", "paused"
+    ),
+    "two that lead only to each other": (
+        {
+            f"{OPTION}.6": PAUSED,
+            f"{OPTION}.7": HELD,
+            f"{MOVE}.5": _move("paused", "held"),
+            f"{MOVE}.6": _move("held", "paused"),
+        },
+        "",
+        "paused, held",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "no_way_out", "no_way_in"), STATES_WITHOUT_MOVES.values(), ids=STATES_WITHOUT_MOVES
+)
+def test_states_without_moves(tmp_path, caplog, changes, no_way_out, no_way_in):
+    doc = _campaign(changes)
+    where = "entity 'Campaign' lifecycle 'collection': "
+    with caplog.at_level(logging.WARNING):
+        if no_way_out:
+            with pytest.raises(ValueError) as error:
+                _load(doc)
+            assert str(error.value).startswith(f"{where}no move leads out of {no_way_out}, so")
+            assert "add a move to another state, or mark the option closed: true" in str(
+                error.value
+            )
+        else:
+            assert _load(doc).lifecycles
+    warning = f"{where}no moves lead from the initial state 'draft' to {no_way_in}"
+    assert [r.getMessage() for r in caplog.records] == ([warning] if no_way_in else [])
+    assert _schema_accepts(tmp_path, doc)
 
 
 def test_values_of_the_wrong_type_are_refused_by_both(tmp_path):

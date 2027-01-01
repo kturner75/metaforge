@@ -224,6 +224,8 @@ lifecycles:
         message: "Enter an amount first"
         validators: [{ type: myapp.complete }]
         effects: [notifyReviewer]
+      - { name: return, from: submitted, to: returned, by: [manager] }
+      - { name: approve, from: submitted, to: approved, by: [manager] }   # that option is closed: true
 ```
 
 - A mistake stops the load with a `ValueError` naming the entity, lifecycle and transition or actor.
@@ -231,6 +233,9 @@ lifecycles:
   looked up, because they can belong to the embedding app.
 - The shape is checked by the JSON Schema and by the loader, which must accept the same files. Checks
   against the rest of the entity (states, field, actors, names, expressions) are in the loader only.
+- A state with no move to another state must have `closed: true` on its option; otherwise the load
+  stops, because records would get stuck there. A state that can't be reached from `initial` only
+  logs a warning. Both are checked in the loader only.
 - Not the same thing as the save pipeline's `EntityLifecycle` or the hooks above.
 - Key files: `backend/src/metaforge/metadata/lifecycles.py` (`StateLifecycle`, `Transition`, the
   checks; `EntityModel.lifecycles` holds them by name), `stateLifecycleDef` and `transitionDef` in

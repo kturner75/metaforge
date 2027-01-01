@@ -15,6 +15,7 @@ of the metadata with another, is checked only here.
 from __future__ import annotations
 
 import copy
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -22,6 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
     from metaforge.metadata.loader import FieldDefinition, ValidatorConfig
+
+logger = logging.getLogger(__name__)
 
 # Who can make a move: a signed-in person, an AI agent, or the system itself.
 KINDS: tuple[str, ...] = ("person", "agent", "system")
@@ -69,7 +72,8 @@ def resolve_lifecycles(
 ) -> dict[str, StateLifecycle]:
     """Parse and check an entity's ``lifecycles`` value; raise ValueError on a mistake.
 
-    ``fields`` are the entity's resolved fields, blocks included.
+    ``fields`` are the entity's resolved fields, blocks included. A state no record
+    can reach is only logged as a warning.
     """
     entity = f"entity '{entity_name}'"
     _check_map(data, entity, "'lifecycles'")
@@ -99,6 +103,9 @@ def resolve_lifecycles(
                 )
             moves[transition.name] = name
         _check_expressions(lifecycle, where, {f.name for f in fields})
+
+    for name, lifecycle in lifecycles.items():
+        _check_moves(lifecycle, f"{entity} lifecycle '{name}'", fields)
     return lifecycles
 
 
@@ -309,3 +316,34 @@ def _check_expressions(lifecycle: StateLifecycle, where: str, field_names: set[s
                 f"{place}: reads {', '.join(unknown)}, which the entity doesn't have; "
                 f"its fields are {', '.join(sorted(field_names))}"
             )
+
+
+def _check_moves(lifecycle: StateLifecycle, where: str, fields: list[FieldDefinition]) -> None:
+    """Warn about states no record can reach; refuse open states no record can leave."""
+    controlled = next(f for f in fields if f.name == lifecycle.field)
+    options = [o for o in controlled.options or [] if isinstance(o, dict) and "value" in o]
+    # A move from a state to itself leads nowhere, so it counts for neither check.
+    moves = [
+        (state, t.to_state)
+        for t in lifecycle.transitions
+        for state in t.from_states
+        if state != t.to_state
+    ]
+
+    reached = [lifecycle.initial]
+    for state in reached:  # grows while it is read
+        reached += {to for start, to in moves if start == state and to not in reached}
+    unreached = [str(o["value"]) for o in options if o["value"] not in reached]
+    if unreached:
+        logger.warning(
+            f"{where}: no moves lead from the initial state '{lifecycle.initial}' "
+            f"to {', '.join(unreached)}"
+        )
+
+    left = [start for start, _ in moves]
+    stuck = [str(o["value"]) for o in options if not o.get("closed") and o["value"] not in left]
+    if stuck:
+        raise ValueError(
+            f"{where}: no move leads out of {', '.join(stuck)}, so records would get stuck there; "
+            "add a move to another state, or mark the option closed: true"
+        )

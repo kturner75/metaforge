@@ -72,13 +72,14 @@ class SQLiteAdapter:
         self._dataset_conditions.register(self.conn)
         # Initialize sequence service
         self._sequence_service = SequenceService(self.conn)
-        self._work = UncommittedWork()
+        self._finish_work(undone=True)
 
     def close(self) -> None:
         """Close database connection."""
         if self.conn:
             self.conn.close()
             self.conn = None
+        self._finish_work(undone=True)
 
     def uncommitted_work(self) -> UncommittedWork:
         """See ``PersistenceAdapter.uncommitted_work()``."""

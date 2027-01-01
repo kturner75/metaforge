@@ -756,6 +756,58 @@ def test_another_requests_statement_failing_on_its_own_leaves_waiting_save_alone
     assert committed == ["R1"]
 
 
+def test_waiting_save_returns_409_when_adapter_is_closed_and_reconnected(api_caller, hooks):
+    member = api_caller.loader.get_entity("Member")
+    committed: list[str] = []
+
+    async def run():
+        a_waiting = asyncio.Event()
+        a_continue = asyncio.Event()
+        hold_a = True
+
+        async def after_hook(ctx):
+            if hold_a:
+                a_waiting.set()
+                await asyncio.wait_for(a_continue.wait(), 10)
+            api_caller.db.create_no_commit(member, {"id": "LOG1", "name": "AfterReconnect"})
+            return None
+
+        async def commit_hook(ctx):
+            committed.append(ctx.record["id"])
+
+        hooks(mf079_after=after_hook, mf079_commit=commit_hook)
+
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            save_a = asyncio.create_task(
+                client.post("/api/entities/Report", json={"data": {"id": "R1", "name": "First"}})
+            )
+            await asyncio.wait_for(a_waiting.wait(), 10)
+            try:
+                api_caller.db.close()
+                api_caller.db.connect()
+            finally:
+                a_continue.set()
+
+            resp_a = await asyncio.wait_for(save_a, 10)
+            _assert_undone_409(resp_a)
+            assert committed == []
+            assert stored_external(api_caller.loader, "Report") == {}
+            assert set(stored_external(api_caller.loader, "Member")) == {"M1"}
+
+            hold_a = False
+            return await asyncio.wait_for(
+                client.post("/api/entities/Report", json={"data": {"id": "R1", "name": "First"}}),
+                10,
+            )
+
+    retry = _run(run())
+    assert retry.status_code == 201
+    assert stored_external(api_caller.loader, "Report")["R1"]["name"] == "First"
+    assert stored_external(api_caller.loader, "Member")["LOG1"]["name"] == "AfterReconnect"
+    assert committed == ["R1"]
+
+
 # ---------------------------------------------------------------------------
 # Delete waiting in beforeDelete while another save fails
 # ---------------------------------------------------------------------------
@@ -892,6 +944,32 @@ def test_adapter_uncommitted_work_on_commit_rollback_next_id_and_savepoints(adap
     adapter.commit()
     assert w_pending.undone is False
     assert stored_external(adapter.loader, "Team")["T7"]["name"] == "Kept"
+
+
+def test_adapter_uncommitted_work_is_undone_on_close_and_reconnect(adapter):
+    team = adapter.loader.get_entity("Team")
+
+    # Replacing an open connection via connect() marks prior uncommitted work undone.
+    adapter.create_no_commit(team, {"id": "T8", "name": "LostOnReconnect"})
+    w_reconnect = adapter.uncommitted_work()
+    old_conn = adapter.conn
+    adapter.connect()
+    old_conn.close()
+    assert w_reconnect.undone is True
+    w_after_reconnect = adapter.uncommitted_work()
+    assert w_after_reconnect is not w_reconnect
+    assert w_after_reconnect.undone is False
+    assert "T8" not in stored_external(adapter.loader, "Team")
+
+    # Closing the adapter marks prior uncommitted work undone.
+    adapter.create_no_commit(team, {"id": "T9", "name": "LostOnClose"})
+    w_close = adapter.uncommitted_work()
+    adapter.close()
+    assert w_close.undone is True
+    w_after_close = adapter.uncommitted_work()
+    assert w_after_close is not w_close
+    assert w_after_close.undone is False
+    assert "T9" not in stored_external(adapter.loader, "Team")
 
 
 @pytest.mark.parametrize("database", ["sqlite"], indirect=True)

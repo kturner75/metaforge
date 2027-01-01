@@ -183,7 +183,7 @@ class PostgreSQLAdapter:
         with self._lock:
             self._open()
             self._uncommitted = False
-            self._work = UncommittedWork()
+            self._finish_work(undone=True)
 
     def close(self) -> None:
         """Close database connection."""
@@ -193,7 +193,7 @@ class PostgreSQLAdapter:
                 self.conn = None
             self._sequence_service = None
             self._uncommitted = False
-            self._work = UncommittedWork()
+            self._finish_work(undone=True)
 
     def uncommitted_work(self) -> UncommittedWork:
         """See ``PersistenceAdapter.uncommitted_work()``."""

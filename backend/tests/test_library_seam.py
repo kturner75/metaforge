@@ -328,6 +328,7 @@ class TestReferencedFields:
             ("len(name) > 3", {"name"}),
             ("daysBetween(startDate, today()) > 30", {"startDate"}),
             ("record.total > original.total", {"total"}),
+            ("record[\"total\"] > original['cap'] + record[key]", {"total", "cap", "key"}),
             ("address.city == null", {"address"}),
             ("items[idx] > 0", {"items", "idx"}),
             ('exists("Contract", {"parentId": id, "status": "active"})', {"id"}),

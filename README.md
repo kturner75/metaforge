@@ -78,6 +78,8 @@ validators:
 
 `count(entity, filter)`, `exists(entity, filter)` and `lookup(entity, field, filter)` get the records whose fields equal the filter's values, limited to the caller's tenant. Your callback applies that limit itself, from `tenant_id`, and should raise for an entity or field it doesn't know. Without a callback, uniqueness and reference checks are skipped, but a rule that needs records makes the record invalid with an `EXPRESSION_ERROR`. Rules can also read who is asking, from `user_context`: `context.userId`, `context.tenantId` and `context.roles`.
 
+An entity can also declare **lifecycles**: which moves a picklist field's states allow, and who may make them. The loader checks them and returns them in `loader.get_entity("Campaign").lifecycles`. So far they are only declared and checked: nothing stops an ordinary save from changing the field yet. The format is in `stateLifecycleDef` in `backend/src/metaforge/metadata/schemas/_defs.schema.json`, and [AGENTS.md](AGENTS.md) has an example.
+
 The light core also runs **datasets** (from v0.7.0): a named selection of records and fields, defined in YAML or in documents you keep yourself.
 
 ```python

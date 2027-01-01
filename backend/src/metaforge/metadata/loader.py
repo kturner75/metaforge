@@ -10,6 +10,7 @@ from typing import Any
 
 import yaml
 
+from metaforge.metadata.lifecycles import StateLifecycle, resolve_lifecycles
 from metaforge.metadata.status import StatusConfig, check_options, resolve_status
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,8 @@ class FieldDefinition:
     description: str = ""
     # Host-owned metadata keyed by namespace; MetaForge never interprets it.
     extensions: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Set when the field is a status (ADR-0021); None otherwise.
+    # Set when the field is a status (ADR-0021), as is any field a lifecycle
+    # controls; None otherwise.
     status: StatusConfig | None = None
 
     def extension(self, namespace: str) -> dict[str, Any]:
@@ -154,6 +156,8 @@ class EntityModel:
     description: str = ""
     # Host-owned metadata keyed by namespace; MetaForge never interprets it.
     extensions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Declared state lifecycles by name (MF-ADR-0023); nothing enforces them yet.
+    lifecycles: dict[str, StateLifecycle] = field(default_factory=dict)
 
     def extension(self, namespace: str) -> dict[str, Any]:
         """Return this entity's extension data for ``namespace`` ({} if none)."""
@@ -335,6 +339,15 @@ class MetadataLoader:
         # Convert to FieldDefinition objects
         fields = [self._resolve_field(f, entity_name=name) for f in all_fields]
 
+        # State lifecycles; the field each one controls is a status (MF-ADR-0021)
+        lifecycles: dict[str, StateLifecycle] = {}
+        if "lifecycles" in data:
+            lifecycles = resolve_lifecycles(data["lifecycles"], entity_name=name, fields=fields)
+        controlled = {lifecycle.field for lifecycle in lifecycles.values()}
+        for f in fields:
+            if f.name in controlled and f.status is None:
+                f.status = StatusConfig()
+
         # Find primary key
         primary_key = "id"
         for f in fields:
@@ -391,6 +404,7 @@ class MetadataLoader:
             is_draft=is_draft,
             description=data.get("description") or "",
             extensions=self._resolve_extensions(data.get("extensions"), f"entity '{name}'"),
+            lifecycles=lifecycles,
         )
 
     def _resolve_extensions(self, data: Any, owner: str) -> dict[str, dict[str, Any]]:

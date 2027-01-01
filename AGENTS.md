@@ -198,6 +198,49 @@ order is the entity's primary status (`statusField` in `GET /api/metadata/{entit
 - Key files: `backend/src/metaforge/metadata/status.py`, `frontend/src/lib/status.ts`,
   `frontend/src/components/StatusFilter.tsx`.
 
+## Lifecycles (MF-ADR-0023)
+
+An entity can declare **lifecycles**: for a picklist field, the state a record starts in and the
+moves it allows, with who may make each one. The states are the field's options, and the field is a
+status without saying so (`status: { listFilter: false }` on it is kept).
+
+**They are only declared and checked when metadata loads, so far.** No move can be made through
+them yet, and nothing stops an ordinary save from changing the field.
+
+```yaml
+lifecycles:
+  review:
+    field: status                 # a picklist; one lifecycle per field
+    initial: draft
+    actors:                       # optional: name -> expression about the record and the caller
+      owner: "ownerId == context.userId"
+    transitions:
+      - name: submit              # used once in the entity
+        from: [draft, returned]   # one state or a list
+        to: submitted
+        by: [owner, manager]      # actors and base roles; left out when kinds is [system]
+        kinds: [person, agent]    # person, agent, system; default [person, system]
+        guard: "amount > 0"       # guard and message go together
+        message: "Enter an amount first"
+        validators: [{ type: myapp.complete }]
+        effects: [notifyReviewer]
+      - { name: return, from: submitted, to: returned, by: [manager] }
+      - { name: approve, from: submitted, to: approved, by: [manager] }   # that option is closed: true
+```
+
+- A mistake stops the load with a `ValueError` naming the entity, lifecycle and transition or actor.
+  Validator types, effect names and the entities read by `count()`, `exists()` and `lookup()` aren't
+  looked up, because they can belong to the embedding app.
+- The shape is checked by the JSON Schema and by the loader, which must accept the same files. Checks
+  against the rest of the entity (states, field, actors, names, expressions) are in the loader only.
+- A state with no move to another state must have `closed: true` on its option; otherwise the load
+  stops, because records would get stuck there. A state that can't be reached from `initial` only
+  logs a warning. Both are checked in the loader only.
+- Not the same thing as the save pipeline's `EntityLifecycle` or the hooks above.
+- Key files: `backend/src/metaforge/metadata/lifecycles.py` (`StateLifecycle`, `Transition`, the
+  checks; `EntityModel.lifecycles` holds them by name), `stateLifecycleDef` and `transitionDef` in
+  `backend/src/metaforge/metadata/schemas/_defs.schema.json`, `backend/tests/test_lifecycles.py`.
+
 ## File Layouts (MF-020)
 
 A **file layout** is metadata describing how a flat file (delimited or fixed-width) maps to and from

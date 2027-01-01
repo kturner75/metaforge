@@ -68,6 +68,12 @@
             }
           }
         },
+        "lifecycles": {
+          "description": "State lifecycles by name (MF-ADR-0023): which moves the states of a picklist field allow, and who may make them. Declared and checked only, so far: an ordinary save can still change the field.",
+          "type": "object",
+          "propertyNames": { "$ref": "https://metaforge.dev/schemas/_defs.schema.json#/$defs/lifecyclePartName" },
+          "additionalProperties": { "$ref": "https://metaforge.dev/schemas/_defs.schema.json#/$defs/stateLifecycleDef" }
+        },
         "permissions": {
           "$ref": "https://metaforge.dev/schemas/_defs.schema.json#/$defs/entityPermissionsDef"
         },

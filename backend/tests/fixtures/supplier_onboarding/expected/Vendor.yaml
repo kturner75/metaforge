@@ -44,6 +44,7 @@ fields:
     type: currency
     validation:
       min: 0
+      max: 999999999999.99
 
   - name: discountPct
     type: percent

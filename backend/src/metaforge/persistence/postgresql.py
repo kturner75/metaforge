@@ -39,6 +39,7 @@ from metaforge.datasets import DatasetDefinition, ReadAccess
 from metaforge.datasets.check import Model
 from metaforge.metadata.loader import EntityModel
 from metaforge.metadata.status import rank_case
+from metaforge.persistence.adapter import UncommittedWork
 from metaforge.persistence.cascade import chunks, plan_delete
 from metaforge.persistence.datasets import DatasetPage, PostgreSQLDialect, run_dataset_query
 from metaforge.persistence.filters import (
@@ -110,6 +111,7 @@ class PostgreSQLAdapter:
         self._lock = RLock()
         self._depth = 0
         self._uncommitted = False
+        self._work = UncommittedWork()
 
     def _open(self) -> None:
         """Open a connection and its sequence service, putting both in place together."""
@@ -181,6 +183,7 @@ class PostgreSQLAdapter:
         with self._lock:
             self._open()
             self._uncommitted = False
+            self._work = UncommittedWork()
 
     def close(self) -> None:
         """Close database connection."""
@@ -190,6 +193,17 @@ class PostgreSQLAdapter:
                 self.conn = None
             self._sequence_service = None
             self._uncommitted = False
+            self._work = UncommittedWork()
+
+    def uncommitted_work(self) -> UncommittedWork:
+        """See ``PersistenceAdapter.uncommitted_work()``."""
+        with self._lock:
+            return self._work
+
+    def _finish_work(self, *, undone: bool) -> None:
+        """Record how the current uncommitted work ended and start a fresh tracker."""
+        self._work.undone = undone
+        self._work = UncommittedWork()
 
     # ------------------------------------------------------------------
     # Undoing a statement that fails, and reconnecting after a cut
@@ -267,6 +281,11 @@ class PostgreSQLAdapter:
                 if then_commit:
                     try:
                         self.conn.commit()
+                    except BaseException:
+                        self._finish_work(undone=True)
+                        raise
+                    else:
+                        self._finish_work(undone=False)
                     finally:
                         self._uncommitted = False
                 elif self.conn.info.transaction_status != TransactionStatus.IDLE:
@@ -488,11 +507,14 @@ class PostgreSQLAdapter:
 
     def next_id(self, entity: EntityModel, tenant_id: str | None = None) -> str:
         """Take the next id for an entity from its sequence. This commits."""
+        from psycopg.pq import TransactionStatus
+
         with self._lock:
             if self._depth == 0:
                 self._ensure_connected()
             if not self._sequence_service:
                 raise RuntimeError("Database not connected")
+            had_uncommitted = self._uncommitted
             self._depth += 1
             try:
                 value = self._sequence_service.next_id(
@@ -501,7 +523,18 @@ class PostgreSQLAdapter:
                     scope=entity.scope,
                     tenant_id=tenant_id,
                 )
+            except BaseException:
+                if (
+                    had_uncommitted
+                    and not self._conn_lost()
+                    and self.conn.info.transaction_status == TransactionStatus.IDLE
+                ):
+                    self._uncommitted = False
+                    self._finish_work(undone=True)
+                raise
+            else:
                 self._uncommitted = False
+                self._finish_work(undone=False)
                 return value
             finally:
                 self._depth -= 1
@@ -611,6 +644,11 @@ class PostgreSQLAdapter:
                         self.conn.execute("SELECT 1")
                 else:
                     self.conn.commit()
+            except BaseException:
+                self._finish_work(undone=True)
+                raise
+            else:
+                self._finish_work(undone=False)
             finally:
                 self._uncommitted = False
 
@@ -633,6 +671,7 @@ class PostgreSQLAdapter:
                 if not self._conn_lost():
                     raise
             self._uncommitted = False
+            self._finish_work(undone=True)
 
     # ------------------------------------------------------------------
     # Relation handling

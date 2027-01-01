@@ -21,6 +21,7 @@ from metaforge.metadata.status import (
 )
 from metaforge.metadata.validator import validate_metadata_dir
 from metaforge.persistence import PersistenceAdapter, DatabaseConfig, create_adapter, DraftAdapter
+from metaforge.persistence.adapter import UncommittedWork
 from metaforge.persistence.cascade import delete_with_relations
 from metaforge.persistence.filters import InvalidQueryError, with_tenant_filter
 from metaforge.core.types import get_field_type
@@ -648,17 +649,25 @@ class UpdateRequest(BaseModel):
 # How many saves are between their write and their commit, per adapter
 _saves_in_progress: WeakKeyDictionary[PersistenceAdapter, int] = WeakKeyDictionary()
 
+_SAVE_UNDONE_DETAIL = (
+    "The record was not saved because another save failed at the same moment. "
+    "Please try again."
+)
+
 
 @contextmanager
-def _rolled_back_on_error(adapter: PersistenceAdapter) -> Iterator[None]:
+def _rolled_back_on_error(adapter: PersistenceAdapter) -> Iterator[UncommittedWork]:
     """For the part of a save between its write and its commit.
 
     Its hooks can await, and no savepoint can stay open over that. So an error here
-    ends the transaction, as a hook that aborts the save does.
+    ends the transaction, as a hook that aborts the save does. Yields the adapter's
+    current uncommitted-work tracker so the caller can tell before committing whether
+    another failing save rolled back the transaction while this save awaited.
     """
+    work = adapter.uncommitted_work()
     _saves_in_progress[adapter] = _saves_in_progress.get(adapter, 0) + 1
     try:
-        yield
+        yield work
     except BaseException:  # also a request that is cancelled
         adapter.rollback()
         raise
@@ -847,7 +856,7 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
         else:
             saved = active_db.create(entity_model, hook_ctx.record, tenant_id=tenant_id)
 
-        with _rolled_back_on_error(active_db):
+        with _rolled_back_on_error(active_db) as work:
             # Phase 3c: afterSave hooks (same transaction)
             if after_save_defs and hook_service:
                 hook_ctx.record = saved
@@ -868,6 +877,8 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
 
             # Phase 3d: Commit
             if commit_later:
+                if work.undone:
+                    raise HTTPException(409, _SAVE_UNDONE_DETAIL)
                 active_db.commit()
 
     # Phase 4: afterCommit hooks (fire-and-forget)
@@ -1096,7 +1107,7 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
         else:
             saved = active_db.update(entity_model, id, hook_ctx.record)
 
-        with _rolled_back_on_error(active_db):
+        with _rolled_back_on_error(active_db) as work:
             # Phase 3c: afterSave hooks (same transaction)
             if after_save_defs and hook_service:
                 hook_ctx.record = saved
@@ -1117,6 +1128,8 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
 
             # Phase 3d: Commit
             if has_post_hooks:
+                if work.undone:
+                    raise HTTPException(409, _SAVE_UNDONE_DETAIL)
                 active_db.commit()
 
     # Phase 4: afterCommit hooks (fire-and-forget)

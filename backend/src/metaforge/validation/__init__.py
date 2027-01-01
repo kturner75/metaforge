@@ -75,6 +75,14 @@ from metaforge.validation.record import (
     SkippedValidator,
     validate_record,
 )
+from metaforge.validation.transitions import (
+    Actor,
+    AvailableTransition,
+    TransitionLogEntry,
+    TransitionResult,
+    apply_transition,
+    available_transitions,
+)
 
 __all__ = [
     # Types
@@ -102,6 +110,13 @@ __all__ = [
     "RecordValidation",
     "SkippedValidator",
     "validate_record",
+    # Lifecycle moves (MF-ADR-0023)
+    "Actor",
+    "AvailableTransition",
+    "TransitionLogEntry",
+    "TransitionResult",
+    "apply_transition",
+    "available_transitions",
     # Services
     "DefaultDefinition",
     "DefaultingService",

@@ -1,11 +1,13 @@
-"""State lifecycles declared on an entity (MF-ADR-0023, MF-075).
+"""State lifecycles declared on an entity (MF-ADR-0023).
 
 A lifecycle names the picklist field it controls, the state a record starts in,
 the actors, and the transitions: who may move a record from which state to which.
 The states themselves stay on the field, as its options.
 
-So far a lifecycle is only declared and checked. Nothing here makes a move, and
-nothing stops an ordinary save from changing the field.
+This module only declares and checks them. ``available_transitions`` and
+``apply_transition`` in validation/transitions.py list and make the moves, and
+``validate_record`` refuses any other change of the field. The MetaForge server
+doesn't enforce lifecycles on its own saves yet.
 
 The shape rules are also in ``stateLifecycleDef`` and ``transitionDef`` in
 schemas/_defs.schema.json; change both together. The rest, which compares one part

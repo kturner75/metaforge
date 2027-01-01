@@ -204,8 +204,9 @@ An entity can declare **lifecycles**: for a picklist field, the state a record s
 moves it allows, with who may make each one. The states are the field's options, and the field is a
 status without saying so (`status: { listFilter: false }` on it is kept).
 
-**They are only declared and checked when metadata loads, so far.** No move can be made through
-them yet, and nothing stops an ordinary save from changing the field.
+The library lists and makes the moves (below), and `validate_record` refuses any other change of the
+field. **The MetaForge server doesn't enforce lifecycles on its own saves yet:** through its API and
+MCP tools the field can still be changed like any other.
 
 ```yaml
 lifecycles:
@@ -228,6 +229,33 @@ lifecycles:
       - { name: approve, from: submitted, to: approved, by: [manager] }   # that option is closed: true
 ```
 
+Making a move, in the light core and without a database:
+```python
+from metaforge.validation import Actor, apply_transition, available_transitions
+
+actor = Actor(user.id, "person")  # person, agent or system: from how the call arrived
+available_transitions(entity, stored, actor, query)  # each with ready, errors and warnings
+
+result = apply_transition(entity, stored, "submit", actor, query, reason="All done")
+if not result.ok:
+    return result.refusal, result.errors  # wrong_state, not_allowed or not_ready
+with db.transaction():  # both, or neither
+    # UPDATE ... WHERE id = :id AND status = :from_state; if no row changed, roll back
+    save_if_still(result.log.from_state, result.record)
+    insert_log(result.log.to_dict())
+run(result.effects)  # only names; the app runs them
+```
+
+- The checks run in order: the state, then the actor, then the guard, the move's validators and the
+  record's ordinary rules, which see the record as it would be saved. A rule or validator that can't
+  run blocks the move, also one that `validate_record` would only list in `skipped`.
+- An agent needs `agent` in `kinds` and a match in `by`. The system needs only its kind. An actor
+  without an id matches nobody.
+- `result.record` is already validated: save it, and don't run it through `validate_record` again,
+  which refuses a changed state (`STATE_CHANGE_REFUSED`). On an update it needs `original` to tell.
+  A new record gets the initial state and can't have another (`INITIAL_STATE_REQUIRED`).
+- `query` is the same callback for both, or a query service that answers right away, such as the
+  server's `AdapterQueryService`.
 - A mistake stops the load with a `ValueError` naming the entity, lifecycle and transition or actor.
   Validator types, effect names and the entities read by `count()`, `exists()` and `lookup()` aren't
   looked up, because they can belong to the embedding app.
@@ -239,7 +267,9 @@ lifecycles:
 - Not the same thing as the save pipeline's `EntityLifecycle` or the hooks above.
 - Key files: `backend/src/metaforge/metadata/lifecycles.py` (`StateLifecycle`, `Transition`, the
   checks; `EntityModel.lifecycles` holds them by name), `stateLifecycleDef` and `transitionDef` in
-  `backend/src/metaforge/metadata/schemas/_defs.schema.json`, `backend/tests/test_lifecycles.py`.
+  `backend/src/metaforge/metadata/schemas/_defs.schema.json`, `backend/tests/test_lifecycles.py`;
+  `backend/src/metaforge/validation/transitions.py` (the moves), which shares `_check_record` in
+  `validation/record.py` with `validate_record`, and `backend/tests/test_transitions.py`.
 
 ## File Layouts (MF-020)
 

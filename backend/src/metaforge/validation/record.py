@@ -23,9 +23,13 @@ A rule that calls ``count()``, ``exists()`` or ``lookup()`` uses the same callba
 Its answer can't be guessed, so when such a call can't run, for want of a callback
 or for any other reason, the record isn't valid and ``errors`` says why.
 
+A field that a lifecycle controls (MF-ADR-0023) starts in the initial state and is
+only changed by ``apply_transition`` (``validation/transitions.py``), so here a
+changed one is an error. Both run the same steps, in ``_check_record``.
+
 Why it is sync without ``asyncio.run``: the validators are coroutines, but none
 of them awaits anything except the query service, and here the query service
-is a plain function. So each coroutine finishes on its first step and is driven
+answers right away. So each coroutine finishes on its first step and is driven
 by hand. That works inside a host's running event loop too (a FastAPI
 handler), where ``asyncio.run`` would refuse.
 """
@@ -38,7 +42,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from metaforge.metadata.loader import EntityModel
+from metaforge.metadata.lifecycles import StateLifecycle, Transition
+from metaforge.metadata.loader import EntityModel, ValidatorConfig
 from metaforge.validation.expressions.builtins import register_all_builtins
 from metaforge.validation.expressions.evaluator import QueryFunctionError, run_without_waiting
 from metaforge.validation.integration import (
@@ -47,13 +52,18 @@ from metaforge.validation.integration import (
     get_default_definitions,
     get_relation_validators,
     get_static_defaults,
-    get_validator_definitions,
+    validator_config_to_definition,
 )
 from metaforge.validation.registry import ValidatorRegistry
-from metaforge.validation.services import DefaultingService, refused_by_default
+from metaforge.validation.services import (
+    DefaultDefinition,
+    DefaultingService,
+    refused_by_default,
+)
 from metaforge.validation.types import (
     AsyncQueryCallbackError,
     Operation,
+    QueryService,
     Severity,
     UserContext,
     ValidationContext,
@@ -155,7 +165,12 @@ class _CallbackQueryService:
         return len(await self.query(entity, filter, tenant_id))
 
 
-def _definition_field(definition: ValidatorDefinition) -> str | None:
+def _query_service(query: QueryCallback | QueryService | None) -> QueryService:
+    """A callback, or none, as a query service; a service is used as it is."""
+    return _CallbackQueryService(query) if query is None or callable(query) else query
+
+
+def _definition_field(definition: ValidatorDefinition | ValidatorConfig) -> str | None:
     params = definition.params or {}
     if params.get("field"):
         return params["field"]
@@ -177,12 +192,16 @@ def validate_record(
     entity: EntityModel,
     record: dict[str, Any],
     operation: Operation | str = Operation.CREATE,
-    query: QueryCallback | None = None,
+    query: QueryCallback | QueryService | None = None,
     *,
     original: dict[str, Any] | None = None,
     user_context: UserContext | None = None,
 ) -> RecordValidation:
     """Apply defaults and auto fields to ``record`` and validate it.
+
+    A field that a lifecycle controls gets the initial state on a create and must be
+    in it, and an update can't change it. Only ``apply_transition`` does. What that
+    returns is already validated: save it, and don't pass it through here again.
 
     Args:
         entity: The entity's metadata (``MetadataLoader.get_entity``).
@@ -192,9 +211,11 @@ def validate_record(
             ``original``, as the server does.
         query: Optional sync callback for data-dependent validators and rules. See
             ``QueryCallback``. Without it those validators are skipped, and a rule
-            that calls ``count()``, ``exists()`` or ``lookup()`` is an error.
+            that calls ``count()``, ``exists()`` or ``lookup()`` is an error. Or a
+            ``QueryService`` that answers right away, such as the server's
+            ``AdapterQueryService``.
         original: The stored record, for updates (``original.x`` in rules,
-            ``immutable`` validators).
+            ``immutable`` validators). Needed when the entity has lifecycles.
         user_context: Tenant and user, for tenant-scoped checks and for rules
             that read ``context.userId``, ``context.tenantId`` or ``context.roles``.
 
@@ -202,10 +223,29 @@ def validate_record(
         ``RecordValidation`` with the prepared record, errors, warnings and
         any skipped validators.
     """
-    _ensure_registered()
     op = operation if isinstance(operation, Operation) else Operation(operation)
+    return _check_record(
+        entity, record, op, _query_service(query), original=original, user_context=user_context
+    )
 
-    query_service = _CallbackQueryService(query)
+
+def _check_record(
+    entity: EntityModel,
+    record: dict[str, Any],
+    op: Operation,
+    query_service: QueryService,
+    *,
+    original: dict[str, Any] | None,
+    user_context: UserContext | None,
+    move: tuple[StateLifecycle, Transition] | None = None,
+) -> RecordValidation:
+    """The steps of ``validate_record``, which a lifecycle move shares.
+
+    With ``move``, ``record`` is the stored record in its new state. The move's own
+    validators then run first, and no validator is skipped: one that can't run is
+    an error.
+    """
+    _ensure_registered()
     ctx = ValidationContext(
         entity_name=entity.name,
         record=dict(record),
@@ -216,7 +256,11 @@ def validate_record(
 
     # Phase 1: defaults and auto fields (same order as EntityLifecycle.prepare)
     defaulting = DefaultingService(user_context, query_service)
-    defaults = get_static_defaults(entity) + get_default_definitions(entity)
+    initial_states = [
+        DefaultDefinition(field=lifecycle.field, value=lifecycle.initial, on=[Operation.CREATE])
+        for lifecycle in entity.lifecycles.values()
+    ]
+    defaults = get_static_defaults(entity) + initial_states + get_default_definitions(entity)
     try:
         prepared = defaulting.apply_defaults(ctx.record, defaults, op, original)
     except QueryFunctionError as exc:
@@ -226,6 +270,11 @@ def validate_record(
 
     found: list[ValidationError] = []
     skipped: list[SkippedValidator] = []
+
+    if move is not None:
+        found.extend(_run_validators(move[1].validators, ctx, query_service, None))
+
+    found.extend(_check_states(entity, ctx, move))
 
     # Layer 0: field rules (required, formats, bounds, picklist values)
     for validator in generate_field_validators(entity.fields):
@@ -241,47 +290,8 @@ def validate_record(
             )
 
     # Layers 1 and 2: metadata validators plus auto-generated relation checks
-    definitions = get_validator_definitions(entity) + get_relation_validators(entity)
-    for definition in definitions:
-        if op not in definition.on:
-            continue
-        try:
-            validator = ValidatorRegistry.create(definition)
-        except ValueError:
-            skipped.append(
-                SkippedValidator(
-                    type=definition.type,
-                    field=_definition_field(definition),
-                    reason="validator type is not registered",
-                )
-            )
-            continue
-        try:
-            found.extend(run_without_waiting(validator.validate(ctx, query_service)))
-        except _QueryUnavailable:
-            skip = SkippedValidator(
-                type=definition.type,
-                field=_definition_field(definition),
-                reason="needs data; no query callback given",
-            )
-            logger.warning(
-                "Skipped %s validator on %s.%s: %s",
-                skip.type,
-                entity.name,
-                skip.field,
-                skip.reason,
-            )
-            skipped.append(skip)
-        except AsyncQueryCallbackError:
-            raise  # a misused callback is the host's bug, not a validation result
-        except Exception as exc:
-            found.append(
-                ValidationError(
-                    message=f"Validator error: {exc}",
-                    code="VALIDATOR_ERROR",
-                    severity=Severity.ERROR,
-                )
-            )
+    validators = [*entity.validators, *get_relation_validators(entity)]
+    found.extend(_run_validators(validators, ctx, query_service, skipped if move is None else None))
 
     interpolator = create_message_interpolator(entity)
 
@@ -300,3 +310,114 @@ def validate_record(
         validation=ValidationResult(valid=not errors, errors=errors, warnings=warnings),
         skipped=skipped,
     )
+
+
+def _check_states(
+    entity: EntityModel,
+    ctx: ValidationContext,
+    move: tuple[StateLifecycle, Transition] | None,
+) -> list[ValidationError]:
+    """Errors for lifecycle fields that aren't in the state this save may leave them in."""
+    errors: list[ValidationError] = []
+
+    def refuse(field_name: str, code: str, reason: str) -> None:
+        message = f"{{{field_name}:label}} {reason}"
+        errors.append(ValidationError(message=message, code=code, field=field_name))
+
+    for lifecycle in entity.lifecycles.values():
+        value = ctx.record.get(lifecycle.field)
+        if ctx.operation == Operation.CREATE:
+            if value != lifecycle.initial:
+                reason = f"must be '{lifecycle.initial}' on a new record"
+                refuse(lifecycle.field, "INITIAL_STATE_REQUIRED", reason)
+        elif ctx.operation == Operation.UPDATE:
+            if move is not None and move[0].name == lifecycle.name:
+                expected = move[1].to_state
+            elif ctx.original_record is None:
+                reason = (
+                    "changes only through a transition, and without the stored record "
+                    "(original) it isn't known whether it changed"
+                )
+                refuse(lifecycle.field, "STATE_CHANGE_REFUSED", reason)
+                continue
+            else:
+                expected = ctx.original_record.get(lifecycle.field)
+            if value != expected and not (value in (None, "") and expected in (None, "")):
+                reason = "changes only through a transition"
+                refuse(lifecycle.field, "STATE_CHANGE_REFUSED", reason)
+    return errors
+
+
+def _run_validators(
+    validators: Sequence[ValidatorConfig | ValidatorDefinition],
+    ctx: ValidationContext,
+    query_service: QueryService,
+    skipped: list[SkippedValidator] | None,
+) -> list[ValidationError]:
+    """What the validators that apply to this operation find.
+
+    One that isn't registered, or needs a query callback nobody gave, is added to
+    ``skipped``. Where that is None, as for a move, whatever keeps a validator from
+    running is an error that names it.
+    """
+    found: list[ValidationError] = []
+    for config in validators:
+        step = "read"
+        try:
+            definition = (
+                config
+                if isinstance(config, ValidatorDefinition)
+                else validator_config_to_definition(config)
+            )
+            if ctx.operation not in definition.on:
+                continue
+            step = "create"
+            validator = ValidatorRegistry.create(definition)
+            step = "run"
+            found.extend(run_without_waiting(validator.validate(ctx, query_service)))
+        except AsyncQueryCallbackError:
+            raise  # a misused callback is the host's bug, not a validation result
+        except Exception as exc:
+            if skipped is None:
+                registered = ValidatorRegistry.is_registered(config.type)
+                reason = (str(exc) or type(exc).__name__) if registered else "it isn't registered"
+                found.append(
+                    ValidationError(
+                        message=f"Validator '{config.type}' couldn't run: {reason}",
+                        code="VALIDATOR_ERROR",
+                        field=_definition_field(config),
+                    )
+                )
+            elif step == "run" and isinstance(exc, _QueryUnavailable):
+                skip = SkippedValidator(
+                    type=config.type,
+                    field=_definition_field(config),
+                    reason="needs data; no query callback given",
+                )
+                logger.warning(
+                    "Skipped %s validator on %s.%s: %s",
+                    skip.type,
+                    ctx.entity_name,
+                    skip.field,
+                    skip.reason,
+                )
+                skipped.append(skip)
+            elif step == "run":
+                found.append(
+                    ValidationError(
+                        message=f"Validator error: {exc}",
+                        code="VALIDATOR_ERROR",
+                        severity=Severity.ERROR,
+                    )
+                )
+            elif step == "create" and isinstance(exc, ValueError):
+                skipped.append(
+                    SkippedValidator(
+                        type=config.type,
+                        field=_definition_field(config),
+                        reason="validator type is not registered",
+                    )
+                )
+            else:
+                raise
+    return found

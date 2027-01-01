@@ -11,10 +11,14 @@ from metaforge.validation.expressions.evaluator import (
     EvaluationContext,
     EvaluationError,
     Evaluator,
+    QueryFunctionError,
     evaluate,
     evaluate_bool,
+    evaluate_rule,
+    rule_holds,
 )
 from metaforge.validation.expressions.functions import (
+    QUERY_FUNCTIONS,
     FunctionCategory,
     FunctionDefinition,
     FunctionParameter,
@@ -43,9 +47,13 @@ __all__ = [
     "EvaluationContext",
     "EvaluationError",
     "Evaluator",
+    "QueryFunctionError",
     "evaluate",
     "evaluate_bool",
+    "evaluate_rule",
+    "rule_holds",
     # Functions
+    "QUERY_FUNCTIONS",
     "FunctionCategory",
     "FunctionDefinition",
     "FunctionParameter",

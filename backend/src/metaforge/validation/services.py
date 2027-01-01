@@ -15,9 +15,10 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any, Callable
 
-from metaforge.validation.expressions import evaluate, evaluate_bool
+from metaforge.validation.expressions import QueryFunctionError, evaluate_rule, rule_holds
 from metaforge.validation.registry import ValidatorRegistry
 from metaforge.validation.types import (
+    AsyncQueryCallbackError,
     Operation,
     QueryService,
     Severity,
@@ -94,10 +95,17 @@ class DefaultingService:
 
     Auto-populated fields (createdAt, updatedAt, etc.) are handled separately
     from user-defined defaults.
+
+    ``query_service`` answers count(), exists() and lookup() in the defaults' rules.
     """
 
-    def __init__(self, user_context: UserContext | None = None):
+    def __init__(
+        self,
+        user_context: UserContext | None = None,
+        query_service: QueryService | None = None,
+    ):
         self.user_context = user_context
+        self.query_service = query_service
 
     def apply_defaults(
         self,
@@ -116,8 +124,14 @@ class DefaultingService:
 
         Returns:
             Record with defaults applied
+
+        Raises:
+            QueryFunctionError: if a rule's call to count(), exists() or lookup()
+                couldn't run; its ``field`` is the default's. A rule that fails for
+                another reason leaves its default out.
         """
         result = dict(record)
+        caller = {"user_context": self.user_context, "query_service": self.query_service}
 
         for default_def in defaults:
             # Check if this default applies to this operation
@@ -127,8 +141,13 @@ class DefaultingService:
             # Check condition if present
             if default_def.when:
                 try:
-                    if not evaluate_bool(default_def.when, result, original):
+                    if not rule_holds(default_def.when, result, original, **caller):
                         continue
+                except AsyncQueryCallbackError:
+                    raise
+                except QueryFunctionError as e:
+                    e.field = default_def.field
+                    raise
                 except Exception:
                     # If condition can't be evaluated, skip this default
                     continue
@@ -142,13 +161,14 @@ class DefaultingService:
             # Compute the default value
             if default_def.expression:
                 try:
-                    computed_value = evaluate(
-                        default_def.expression,
-                        result,
-                        original,
-                        variables=self._get_context_variables(),
+                    result[default_def.field] = evaluate_rule(
+                        default_def.expression, result, original, **caller
                     )
-                    result[default_def.field] = computed_value
+                except AsyncQueryCallbackError:
+                    raise
+                except QueryFunctionError as e:
+                    e.field = default_def.field
+                    raise
                 except Exception:
                     # If expression fails, skip this default
                     pass
@@ -210,16 +230,15 @@ class DefaultingService:
             return True
         return False
 
-    def _get_context_variables(self) -> dict[str, Any]:
-        """Get variables from user context for expression evaluation."""
-        variables: dict[str, Any] = {}
-        if self.user_context:
-            variables["context"] = {
-                "userId": self.user_context.user_id,
-                "tenantId": self.user_context.tenant_id,
-                "roles": self.user_context.roles,
-            }
-        return variables
+
+def refused_by_default(ctx: ValidationContext, error: QueryFunctionError) -> ValidationResult:
+    """The answer to a save when a default's rule couldn't run."""
+    refusal = ValidationError(
+        message=f"Expression evaluation failed{ctx.error_detail(error)}",
+        code="EXPRESSION_ERROR",
+        field=error.field,
+    )
+    return ValidationResult(valid=False, errors=[refusal])
 
 
 # =============================================================================
@@ -532,11 +551,25 @@ class EntityLifecycle:
         Returns:
             LifecycleResult with prepared record and validation result
         """
+        ctx = ValidationContext(
+            entity_name=entity_name,
+            record=record,
+            operation=operation,
+            user_context=user_context,
+            original_record=original,
+            hidden_fields=self.message_interpolator.hidden_fields,
+        )
+
         # Phase 1: Apply defaults
         self.defaulting_service.user_context = user_context
-        prepared_record = self.defaulting_service.apply_defaults(
-            record, defaults, operation, original
-        )
+        if self.defaulting_service.query_service is None:
+            self.defaulting_service.query_service = self.validation_service.query_service
+        try:
+            prepared_record = self.defaulting_service.apply_defaults(
+                record, defaults, operation, original
+            )
+        except QueryFunctionError as e:
+            return LifecycleResult(record=record, validation=refused_by_default(ctx, e))
 
         # Phase 1b: Apply auto fields
         prepared_record = self.defaulting_service.apply_auto_fields(
@@ -544,15 +577,7 @@ class EntityLifecycle:
         )
 
         # Phase 2: Validate
-        ctx = ValidationContext(
-            entity_name=entity_name,
-            record=prepared_record,
-            operation=operation,
-            user_context=user_context,
-            original_record=original,
-            hidden_fields=self.message_interpolator.hidden_fields,
-        )
-
+        ctx.record = prepared_record
         validation_result = await self.validation_service.validate(
             ctx, validators, field_validators
         )

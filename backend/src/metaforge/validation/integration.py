@@ -245,7 +245,8 @@ class AdapterQueryService:
     """QueryService implementation that wraps a PersistenceAdapter.
 
     This allows validators to query the database for uniqueness checks,
-    reference validation, etc.
+    reference validation, etc. Rules that call count(), exists() or lookup() have
+    their own way in, ``query_for_rule()``, which follows the reach of lists.
     """
 
     def __init__(self, adapter: PersistenceAdapter, metadata_loader: Any):
@@ -291,6 +292,38 @@ class AdapterQueryService:
         """Count records matching the filter."""
         results = await self.query(entity, filter, tenant_id)
         return len(results)
+
+    def check_rule_names(self, entity: str, fields: Collection[str]) -> None:
+        """Raise if a rule names an entity or a field that doesn't exist."""
+        from metaforge.persistence.filters import check_field
+
+        model = self.metadata_loader.get_entity(entity)
+        if model is None:
+            raise ValueError(f"Unknown entity '{entity}'")
+        for name in fields:
+            check_field(model, name, "a rule")
+
+    async def query_for_rule(
+        self, entity: str, filter: dict[str, Any], tenant_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """The records a rule's count(), exists() or lookup() is about.
+
+        They are the ones a list shows to the tenant, whatever the caller's role may
+        read. Call ``check_rule_names()`` first.
+        """
+        from metaforge.persistence.filters import value_to_compare, with_tenant_filter
+
+        model = self.metadata_loader.get_entity(entity)
+        conditions = [
+            {
+                "field": condition["field"],
+                "operator": condition["op"],
+                "value": value_to_compare(model, condition["field"], condition["value"]),
+            }
+            for condition in filter["and"]
+        ]
+        reach = with_tenant_filter(model, tenant_id, {"conditions": conditions})
+        return self.adapter.query(model, filter=reach)["data"]
 
     async def link_in_reach(
         self,
@@ -393,6 +426,11 @@ class EntityLifecycleFactory:
         self.secret_key = secret_key
         self._query_service = AdapterQueryService(adapter, metadata_loader)
 
+    @property
+    def query_service(self) -> AdapterQueryService:
+        """Reads records where this factory's entities are saved, for rules in hooks."""
+        return self._query_service
+
     def create_lifecycle(
         self,
         entity: EntityModel,
@@ -407,7 +445,7 @@ class EntityLifecycleFactory:
         interpolator = create_message_interpolator(entity, hidden_fields)
 
         # Create services
-        defaulting_service = DefaultingService(user_context)
+        defaulting_service = DefaultingService(user_context, self._query_service)
         validation_service = ValidationService(self._query_service)
 
         return EntityLifecycle(

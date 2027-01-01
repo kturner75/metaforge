@@ -23,6 +23,7 @@ A record without a value matches ``neq`` and ``notIn``, and no other comparison
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from decimal import Decimal
 from typing import Any
 
 from metaforge.core.filters import CONDITION_OPERATORS, GROUP_OPERATORS, MAX_FILTER_DEPTH
@@ -344,6 +345,25 @@ def _one_value(storage: str, value: Any) -> str | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) < 2**63:
         return None
     return "true or false" if storage == "INTEGER" else "a number the database can store"
+
+
+def value_to_compare(entity: EntityModel, name: str, value: Any) -> Any:
+    """``value`` in the form the field stores, for a comparison in a rule.
+
+    Lists leave it to the database whether a value fits the field, and the databases
+    differ. A rule has to get one answer, so a value that doesn't fit is refused here.
+    """
+    field_type = next(f.type for f in entity.fields if f.name == name)
+    storage = get_storage_type(field_type)
+    value = stored_value(field_type, value)
+    if storage != "TEXT" and isinstance(value, (str, Decimal)):
+        try:
+            value = float(value)
+        except ValueError:
+            pass
+    if needs := _one_value(storage, value):
+        raise InvalidQueryError(f"The filter's value for field '{name}' needs to be {needs}")
+    return value
 
 
 def storable_text(text: str) -> bool:

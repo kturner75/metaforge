@@ -810,6 +810,8 @@ async def create_entity(entity: str, request: CreateRequest, http_request: Reque
         original=None,
         changes=None,
         user_context=user_context,
+        query_service=active_lf.query_service,
+        hidden_fields=hidden,
     )
 
     # Phase 3a: beforeSave hooks
@@ -1062,6 +1064,8 @@ async def update_entity(entity: str, id: str, request: UpdateRequest, http_reque
         original=original,
         changes=compute_changes(result.record, original),
         user_context=user_context,
+        query_service=active_lf.query_service,
+        hidden_fields=hidden,
     )
 
     # Phase 3a: beforeSave hooks
@@ -1169,10 +1173,10 @@ async def delete_entity(entity: str, id: str, http_request: Request):
     # Get delete validators only
     all_validators = active_lf.get_validators(entity_model)
     delete_validators = [v for v in all_validators if Operation.DELETE in v.on]
+    hidden = unreadable_fields(entity_model, user_context)
 
     if delete_validators:
         # Run validation for delete
-        hidden = unreadable_fields(entity_model, user_context)
         lifecycle = active_lf.create_lifecycle(entity_model, user_context, hidden)
         result = await lifecycle.prepare(
             record=record,
@@ -1202,6 +1206,8 @@ async def delete_entity(entity: str, id: str, http_request: Request):
         original=None,
         changes=None,
         user_context=user_context,
+        query_service=active_lf.query_service,
+        hidden_fields=hidden,
     )
 
     before_delete_defs = active_lf.get_hook_definitions(entity_model, "beforeDelete")

@@ -21,6 +21,10 @@ class FunctionCategory(Enum):
     QUERY = "query"  # Server-only, requires database access
 
 
+# The functions that read records
+QUERY_FUNCTIONS = frozenset({"count", "exists", "lookup"})
+
+
 @dataclass
 class FunctionParameter:
     """Definition of a function parameter.
@@ -54,7 +58,8 @@ class FunctionDefinition:
         return_type: Type of the return value
         client_evaluable: Whether this function can be evaluated in the browser
         examples: Example expressions using this function
-        implementation: The actual Python callable (None for query functions)
+        implementation: The actual Python callable (None for count, exists and lookup,
+            which the evaluator answers through the rule's query service)
     """
 
     name: str
@@ -154,13 +159,13 @@ class FunctionRegistry:
             Function result
 
         Raises:
-            ValueError: If function not registered or has no implementation
+            ValueError: If function not registered, or if it reads records
         """
         func_def = cls.get(name)
         if func_def.implementation is None:
             raise ValueError(
-                f"Function '{name}' has no implementation. "
-                "Query functions require a QueryService context."
+                f"Function '{name}' reads records, so it only works in a rule "
+                "that has a query service."
             )
         return func_def.implementation(*args, **kwargs)
 

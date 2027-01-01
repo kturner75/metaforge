@@ -66,6 +66,18 @@ referenced_fields('status == "active" && len(name) > 3')  # {"status", "name"}
 
 `validate_record` is synchronous and needs no database. Pass `query=fn` (`fn(entity, filter, tenant_id) -> rows`) to run uniqueness and reference checks against your own data.
 
+Rules that read other records use the same callback. For example, this one lets a plan be approved only when it has no open steps:
+
+```yaml
+validators:
+  - type: expression
+    params:
+      rule: 'status != "approved" || count("Step", {"planId": id, "status": "open"}) == 0'
+    message: "Close every step first"
+```
+
+`count(entity, filter)`, `exists(entity, filter)` and `lookup(entity, field, filter)` get the records whose fields equal the filter's values, limited to the caller's tenant. Your callback applies that limit itself, from `tenant_id`, and should raise for an entity or field it doesn't know. Without a callback, uniqueness and reference checks are skipped, but a rule that needs records makes the record invalid with an `EXPRESSION_ERROR`. Rules can also read who is asking, from `user_context`: `context.userId`, `context.tenantId` and `context.roles`.
+
 The light core also runs **datasets** (from v0.7.0): a named selection of records and fields, defined in YAML or in documents you keep yourself.
 
 ```python

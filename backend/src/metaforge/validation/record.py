@@ -19,6 +19,10 @@ Validators that need data (``unique``, ``referenceExists``, ``noActiveChildren``
 Without one they are skipped, logged as a warning and listed in
 ``RecordValidation.skipped``; they never fail the record.
 
+A rule that calls ``count()``, ``exists()`` or ``lookup()`` uses the same callback.
+Its answer can't be guessed, so when such a call can't run, for want of a callback
+or for any other reason, the record isn't valid and ``errors`` says why.
+
 Why it is sync without ``asyncio.run``: the validators are coroutines, but none
 of them awaits anything except the query service, and here the query service
 is a plain function. So each coroutine finishes on its first step and is driven
@@ -30,12 +34,13 @@ from __future__ import annotations
 
 import inspect
 import logging
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from metaforge.metadata.loader import EntityModel
 from metaforge.validation.expressions.builtins import register_all_builtins
+from metaforge.validation.expressions.evaluator import QueryFunctionError, run_without_waiting
 from metaforge.validation.integration import (
     create_message_interpolator,
     get_auto_fields,
@@ -45,8 +50,9 @@ from metaforge.validation.integration import (
     get_validator_definitions,
 )
 from metaforge.validation.registry import ValidatorRegistry
-from metaforge.validation.services import DefaultingService
+from metaforge.validation.services import DefaultingService, refused_by_default
 from metaforge.validation.types import (
+    AsyncQueryCallbackError,
     Operation,
     Severity,
     UserContext,
@@ -68,6 +74,15 @@ QueryCallback = Callable[[str, dict[str, Any], "str | None"], Sequence[dict[str,
 {"field": "id", "op": "neq", "value": "VEN-1"}]}``. Ops used by the canned
 validators are ``eq`` and ``neq``. ``tenant_id`` is set when a
 validator is tenant-scoped and a ``user_context`` was given.
+
+For ``count()``, ``exists()`` and ``lookup()`` in a rule, ``op`` is always ``eq``,
+an empty ``and`` list asks for every record, dates come as ISO text, and
+``tenant_id`` is the caller's tenant whatever the entity. Return only records that
+tenant can reach, each with the field that ``lookup()`` asks for, and raise for an
+entity or field you don't have: the rule then counts as one that couldn't run.
+The callback isn't told which field ``lookup()`` asks for, so one the entity doesn't
+have is refused as soon as a record matches, and gives null when none does. The
+server compares a text such as ``"5"`` as a number for a number field.
 """
 
 
@@ -110,10 +125,6 @@ class _QueryUnavailable(Exception):
     """Raised by the stand-in query service when the host gave no callback."""
 
 
-class AsyncQueryCallbackError(TypeError):
-    """The host passed an async ``query`` callback to the sync entry point."""
-
-
 class _CallbackQueryService:
     """Adapts a plain ``query`` callback to the async QueryService protocol."""
 
@@ -124,7 +135,7 @@ class _CallbackQueryService:
         self, entity: str, filter: dict[str, Any], tenant_id: str | None = None
     ) -> list[dict[str, Any]]:
         if self._query is None:
-            raise _QueryUnavailable(entity)
+            raise _QueryUnavailable(f"no query callback was given to read {entity} records")
         rows = self._query(entity, filter, tenant_id)
         if inspect.isawaitable(rows):
             if inspect.iscoroutine(rows):
@@ -142,19 +153,6 @@ class _CallbackQueryService:
 
     async def count(self, entity: str, filter: dict[str, Any], tenant_id: str | None = None) -> int:
         return len(await self.query(entity, filter, tenant_id))
-
-
-def _run_sync(coro: Coroutine[Any, Any, Any]) -> Any:
-    """Drive a coroutine that never suspends; fail clearly if it does."""
-    try:
-        coro.send(None)
-    except StopIteration as done:
-        return done.value
-    coro.close()
-    raise RuntimeError(
-        "A validator awaited something that needs an event loop; "
-        "validate_record supports only validators that await the query service"
-    )
 
 
 def _definition_field(definition: ValidatorDefinition) -> str | None:
@@ -192,12 +190,13 @@ def validate_record(
         operation: ``"create"``, ``"update"`` or ``"delete"`` (or ``Operation``).
             For an update, pass the full merged record and the stored one as
             ``original``, as the server does.
-        query: Optional sync callback for data-dependent validators. See
-            ``QueryCallback``. Without it those validators are skipped.
+        query: Optional sync callback for data-dependent validators and rules. See
+            ``QueryCallback``. Without it those validators are skipped, and a rule
+            that calls ``count()``, ``exists()`` or ``lookup()`` is an error.
         original: The stored record, for updates (``original.x`` in rules,
             ``immutable`` validators).
-        user_context: Tenant and user, for tenant-scoped checks and defaults
-            that read ``currentUser``.
+        user_context: Tenant and user, for tenant-scoped checks and for rules
+            that read ``context.userId``, ``context.tenantId`` or ``context.roles``.
 
     Returns:
         ``RecordValidation`` with the prepared record, errors, warnings and
@@ -206,27 +205,32 @@ def validate_record(
     _ensure_registered()
     op = operation if isinstance(operation, Operation) else Operation(operation)
 
-    # Phase 1: defaults and auto fields (same order as EntityLifecycle.prepare)
-    defaulting = DefaultingService(user_context)
-    defaults = get_static_defaults(entity) + get_default_definitions(entity)
-    prepared = defaulting.apply_defaults(dict(record), defaults, op, original)
-    prepared = defaulting.apply_auto_fields(prepared, op, get_auto_fields(entity))
-
+    query_service = _CallbackQueryService(query)
     ctx = ValidationContext(
         entity_name=entity.name,
-        record=prepared,
+        record=dict(record),
         operation=op,
         user_context=user_context,
         original_record=original,
     )
-    query_service = _CallbackQueryService(query)
+
+    # Phase 1: defaults and auto fields (same order as EntityLifecycle.prepare)
+    defaulting = DefaultingService(user_context, query_service)
+    defaults = get_static_defaults(entity) + get_default_definitions(entity)
+    try:
+        prepared = defaulting.apply_defaults(ctx.record, defaults, op, original)
+    except QueryFunctionError as exc:
+        return RecordValidation(record=ctx.record, validation=refused_by_default(ctx, exc))
+    prepared = defaulting.apply_auto_fields(prepared, op, get_auto_fields(entity))
+    ctx.record = prepared
+
     found: list[ValidationError] = []
     skipped: list[SkippedValidator] = []
 
     # Layer 0: field rules (required, formats, bounds, picklist values)
     for validator in generate_field_validators(entity.fields):
         try:
-            found.extend(_run_sync(validator.validate(ctx, query_service)))
+            found.extend(run_without_waiting(validator.validate(ctx, query_service)))
         except Exception as exc:  # mirror ValidationService: report, don't raise
             found.append(
                 ValidationError(
@@ -253,7 +257,7 @@ def validate_record(
             )
             continue
         try:
-            found.extend(_run_sync(validator.validate(ctx, query_service)))
+            found.extend(run_without_waiting(validator.validate(ctx, query_service)))
         except _QueryUnavailable:
             skip = SkippedValidator(
                 type=definition.type,

@@ -283,22 +283,52 @@ def _decimal_places(col: Column) -> int | None:
     return nums[1]
 
 
-def _precision_max(col: Column) -> float | None:
+_FIXED_POINT_ARGS = re.compile(r"^\s*[A-Za-z]+\s*\(\s*(\d+)(?:\s*,\s*(\d+))?\s*\)\s*$")
+
+
+def _precision_and_scale(col: Column) -> tuple[int, int] | None:
+    """Return ``(precision, scale)`` when a fixed-point column states a plain limit.
+
+    ``DECIMAL(5)`` has scale 0. A bare type (``NUMERIC``), a wildcard
+    (``NUMBER(*, 2)``) or a negative scale (``NUMERIC(5, -2)``) returns ``None``.
+    """
+    if col.type_name not in _DECIMAL_TYPES:
+        return None
+    if col.raw_type:
+        m = _FIXED_POINT_ARGS.match(col.raw_type)
+        if not m:
+            return None
+        precision = int(m.group(1))
+        scale = int(m.group(2)) if m.group(2) is not None else 0
+    elif 1 <= len(col.type_args) <= 2 and all(a.isdigit() for a in col.type_args):
+        precision = int(col.type_args[0])
+        scale = int(col.type_args[1]) if len(col.type_args) == 2 else 0
+    else:
+        return None
+    if precision < 1:
+        return None
+    return precision, scale
+
+
+def _precision_max(col: Column) -> int | float | None:
     """The largest value a fixed-point column holds, from (precision, scale).
 
-    NUMERIC(4, 3) holds up to 9.999. Computed with Decimal, so the cap is
-    exact before it becomes a float. Past 15 digits of precision a float
-    can't hold the cap without rounding up past it (NUMERIC(18, 4) is
-    99999999999999.9999; float gives 100000000000000.0), so no cap is
-    reported there. Only reported where _decimal_places is.
+    NUMERIC(4, 3) holds up to 9.999, DECIMAL(5, 2) holds up to 999.99, and
+    scale 0 (NUMERIC(3, 0), DECIMAL(5)) returns an int (999, 99999).
+    Computed with Decimal, so the cap is exact before it becomes a float.
+    Past 15 digits of precision a float can't hold the cap without rounding
+    up past it (NUMERIC(18, 4) is 99999999999999.9999; float gives
+    100000000000000.0), so no cap is reported there.
     """
-    places = _decimal_places(col)
-    if places is None:
+    spec = _precision_and_scale(col)
+    if spec is None:
         return None
-    nums = [int(a) for a in col.type_args if a.isdigit()]
-    if nums[0] > 15:
+    precision, scale = spec
+    if precision > 15:
         return None
-    return float(Decimal(10) ** (nums[0] - places) - Decimal(1).scaleb(-places))
+    if scale == 0:
+        return 10**precision - 1
+    return float(Decimal(10**precision - 1).scaleb(-scale))
 
 
 def _primary_key(table: Table) -> list[str]:
@@ -520,7 +550,7 @@ def _field(
             if (cap := _precision_max(col)) is not None:
                 # The column itself caps the value, whatever the CHECKs say.
                 validation["max"] = min(validation["max"], cap) if "max" in validation else cap
-            elif _decimal_places(col) is not None:
+            elif _precision_and_scale(col) is not None:
                 # A cap applies but the precision is too wide to record one.
                 notes.append(
                     f"{table.name}.{col.name}: no max recorded; the NUMERIC cap "

@@ -47,6 +47,8 @@ fields:
 
   - name: purchasePrice
     type: currency
+    validation:
+      max: 9999999999.99
 
   - name: utilization
     type: number

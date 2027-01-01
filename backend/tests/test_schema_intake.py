@@ -162,6 +162,84 @@ def test_keys_limits_and_notes_are_preserved_in_the_draft():
 
 
 @pytest.mark.parametrize(
+    ("sql_type", "expected_max", "expected_places", "expect_note"),
+    [
+        ("DECIMAL(5,2)", 999.99, None, False),
+        ("NUMERIC(3,0)", 999, None, False),
+        ("NUMERIC(3,5)", 0.00999, 5, False),
+        ("NUMERIC(4,3)", 9.999, 3, False),
+        ("DEC(4,2)", 99.99, None, False),
+        ("NUMBER(6,2)", 9999.99, None, False),
+        ("DECIMAL(5)", 99999, None, False),
+        ("NUMBER(15,0)", 999999999999999, None, False),
+        ("DECIMAL(15,2)", 9999999999999.99, None, False),
+        ("NUMERIC", None, None, False),
+        ("NUMBER(*,2)", None, None, False),
+        ("NUMERIC(5,-2)", None, None, False),
+        ("NUMERIC(18,-2)", None, None, False),
+        ("DECIMAL(16,2)", None, None, True),
+        ("NUMERIC(16,0)", None, None, True),
+        ("DECIMAL(16)", None, None, True),
+        ("NUMERIC(18,4)", None, 4, True),
+    ],
+)
+def test_fixed_point_column_limits(sql_type, expected_max, expected_places, expect_note):
+    result = map_ddl(f"CREATE TABLE samples (id INT PRIMARY KEY, amount {sql_type});")
+    field = result.documents[0]["fields"][1]
+    mapped = result.fields[1]
+    if expected_max is None:
+        assert "validation" not in field
+    else:
+        assert field["validation"] == {"max": expected_max}
+        assert type(field["validation"]["max"]) is type(expected_max)
+    assert mapped.decimal_places == expected_places
+    if expect_note:
+        assert len(mapped.notes) == 1
+        assert "no max recorded" in mapped.notes[0]
+    else:
+        assert mapped.notes == ()
+
+
+@pytest.mark.parametrize(
+    ("ddl_col", "expected_type", "expected_validation"),
+    [
+        (
+            "discount_pct DECIMAL(5,2) CHECK (discount_pct >= 5 AND discount_pct <= 100)",
+            "percent",
+            {"min": 5, "max": 100},
+        ),
+        (
+            "rate DECIMAL(5,2) CHECK (rate >= 5 AND rate <= 5000)",
+            "currency",
+            {"min": 5, "max": 999.99},
+        ),
+        (
+            "bonus_pct DECIMAL(5,2)",
+            "percent",
+            {"max": 999.99},
+        ),
+    ],
+)
+def test_fixed_point_check_limits_and_percent(ddl_col, expected_type, expected_validation):
+    result = map_ddl(f"CREATE TABLE samples (id INT PRIMARY KEY, {ddl_col});")
+    field = result.documents[0]["fields"][1]
+    assert field["type"] == expected_type
+    assert field["validation"] == expected_validation
+    assert type(field["validation"]["max"]) is type(expected_validation["max"])
+    assert result.fields[1].decimal_places is None
+
+
+def test_fixed_point_key_and_system_fields_get_no_validation():
+    result = map_ddl("""CREATE TABLE samples (
+    id NUMERIC(10,0) PRIMARY KEY,
+    row_version NUMERIC(5,0) NOT NULL
+);""")
+    for field in result.documents[0]["fields"]:
+        assert "validation" not in field
+    assert result.notes == []
+
+
+@pytest.mark.parametrize(
     ("ddl", "error"),
     [
         ("CREATE INDEX idx ON vendors (id);", "no CREATE TABLE"),

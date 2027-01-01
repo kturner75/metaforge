@@ -27,6 +27,7 @@ Helper methods:
 
 from __future__ import annotations
 
+import selectors
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
@@ -71,6 +72,21 @@ def _is_value_error(exc: Exception) -> bool:
     return exc.sqlstate is None or exc.sqlstate in _WRONG_TYPE
 
 
+def _has_unread_data(conn: Any) -> bool:
+    """Whether the socket has unread bytes or EOF; idle, healthy ones have none."""
+    import psycopg
+
+    try:
+        fd = conn.fileno()
+        if fd < 0:
+            return True
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_READ)
+            return bool(selector.select(0))
+    except (psycopg.OperationalError, psycopg.InterfaceError, OSError, ValueError):
+        return True
+
+
 def _col(name: str) -> str:
     """Return a double-quoted PostgreSQL column identifier.
 
@@ -92,70 +108,189 @@ class PostgreSQLAdapter:
         # Worker threads share the connection, and transaction blocks have to close
         # in the order they were opened. Reentrant, because the methods nest.
         self._lock = RLock()
+        self._depth = 0
+        self._uncommitted = False
 
-    def connect(self) -> None:
-        """Establish database connection."""
+    def _open(self) -> None:
+        """Open a connection and its sequence service, putting both in place together."""
         import psycopg
         from psycopg.rows import dict_row
 
-        self.conn = psycopg.connect(self.url, row_factory=dict_row)
-        self.conn.autocommit = False
-        # Initialize sequence service
-        self._sequence_service = SequenceService(self.conn, dialect="postgresql")
+        conn = psycopg.connect(self.url, row_factory=dict_row)
+        try:
+            conn.autocommit = False
+            sequence_service = SequenceService(conn, dialect="postgresql")
+        except BaseException:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise
+        self.conn = conn
+        self._sequence_service = sequence_service
+
+    def _ensure_connected(self) -> None:
+        """Replace a lost connection before an outermost block when nothing is uncommitted.
+
+        Must be called with ``self._lock`` held and ``self._depth == 0``.
+        """
+        if not self.conn:
+            raise RuntimeError("Database not connected")
+
+        import psycopg
+        from psycopg.pq import TransactionStatus
+
+        if self._uncommitted:
+            if (
+                self.conn.closed
+                or self.conn.info.transaction_status == TransactionStatus.UNKNOWN
+            ):
+                raise psycopg.OperationalError(
+                    "Database connection was lost with uncommitted work; "
+                    "commit or roll back before continuing"
+                )
+            return
+
+        lost = (
+            self.conn.closed
+            or self.conn.info.transaction_status == TransactionStatus.UNKNOWN
+        )
+        if not lost and self.conn.info.transaction_status == TransactionStatus.IDLE:
+            if _has_unread_data(self.conn):
+                try:
+                    with self.conn.transaction():
+                        self.conn.execute("SELECT 1")
+                except (psycopg.OperationalError, psycopg.InterfaceError):
+                    lost = True
+
+        if lost:
+            if not self.conn.closed:
+                try:
+                    self.conn.close()
+                except Exception:
+                    pass
+            self._open()
+
+    def connect(self) -> None:
+        """Establish database connection."""
+        with self._lock:
+            self._open()
+            self._uncommitted = False
 
     def close(self) -> None:
         """Close database connection."""
-        if self.conn:
-            self.conn.close()
-            self.conn = None
+        with self._lock:
+            if self.conn:
+                self.conn.close()
+                self.conn = None
+            self._sequence_service = None
+            self._uncommitted = False
 
     # ------------------------------------------------------------------
-    # Undoing a statement that fails
+    # Undoing a statement that fails, and reconnecting after a cut
     #
     # After an error PostgreSQL refuses everything until a rollback, and a
     # rollback of the connection would also take the uncommitted work of a save
-    # or delete. So every statement runs in one of these two blocks, which undo
+    # or delete. So every statement runs in one of these blocks, which undo
     # only what ran inside them. Never await inside one: another request would
     # use the connection in between.
+    #
+    # At the start of an outermost block (reading, undo_on_error, next_id,
+    # has_uncommitted_work), a lost connection is replaced when nothing is
+    # uncommitted: an idle connection is checked without a round trip via
+    # selectors, probing with SELECT 1 only when the socket has unread data.
+    # A nested block never reconnects. If uncommitted work was written before
+    # the connection was lost, every call raises until commit() or rollback()
+    # ends that save, or the outermost block that wrote it fails and undoes it.
     # ------------------------------------------------------------------
 
     @contextmanager
     def reading(self) -> Iterator[None]:
         """For statements that only read: a savepoint, or a transaction if none is open."""
-        with self._lock, self.conn.transaction():
-            yield
+        with self._lock:
+            if self._depth == 0:
+                self._ensure_connected()
+            self._depth += 1
+            try:
+                with self.conn.transaction():
+                    yield
+            finally:
+                self._depth -= 1
 
     @contextmanager
     def undo_on_error(self, *, then_commit: bool = False) -> Iterator[None]:
         """For statements that write; see ``PersistenceAdapter.undo_on_error()``."""
+        import psycopg
         from psycopg.pq import TransactionStatus
 
         with self._lock:
-            if self.conn.info.transaction_status == TransactionStatus.IDLE:
-                # Not transaction(): with none open that commits, and the caller decides
-                try:
-                    yield
-                except BaseException:
-                    if not self.conn.closed:
-                        self.conn.rollback()  # holds nothing but this block's work
-                    raise
-            else:
-                with self.conn.transaction():
-                    yield
-            if then_commit:
-                self.conn.commit()
+            if self._depth == 0:
+                self._ensure_connected()
+            had_uncommitted = self._uncommitted
+            self._depth += 1
+            try:
+                if self.conn.info.transaction_status == TransactionStatus.IDLE:
+                    # Not transaction(): with none open that commits, and the caller decides
+                    try:
+                        yield
+                    except BaseException:
+                        if not self.conn.closed:
+                            try:
+                                self.conn.rollback()  # holds nothing but this block's work
+                            except (psycopg.OperationalError, psycopg.InterfaceError):
+                                if not self.conn.closed:
+                                    try:
+                                        self.conn.close()
+                                    except Exception:
+                                        pass
+                        if not had_uncommitted:
+                            self._uncommitted = False
+                        raise
+                else:
+                    try:
+                        with self.conn.transaction():
+                            yield
+                    except BaseException:
+                        if not had_uncommitted:
+                            self._uncommitted = False
+                        raise
+                if then_commit:
+                    try:
+                        self.conn.commit()
+                    except (psycopg.OperationalError, psycopg.InterfaceError):
+                        if not self.conn.closed:
+                            try:
+                                self.conn.close()
+                            except Exception:
+                                pass
+                        raise
+                    finally:
+                        self._uncommitted = False
+                elif self.conn.info.transaction_status != TransactionStatus.IDLE:
+                    self._uncommitted = True
+            finally:
+                self._depth -= 1
 
     def has_uncommitted_work(self) -> bool:
         """See ``PersistenceAdapter.has_uncommitted_work()``."""
+        import psycopg
         from psycopg.pq import TransactionStatus
 
         with self._lock:
-            if self.conn.info.transaction_status != TransactionStatus.INTRANS:
-                return False
-            # Open, but maybe only by a read outside these blocks. A write takes an id.
-            sql = "SELECT pg_current_xact_id_if_assigned() IS NOT NULL AS written"
-            with self.reading():
-                return self.conn.execute(sql).fetchone()["written"]
+            if self._depth == 0:
+                self._ensure_connected()
+            self._depth += 1
+            try:
+                if self.conn.closed:
+                    raise psycopg.OperationalError("the connection is closed")
+                if self.conn.info.transaction_status != TransactionStatus.INTRANS:
+                    return False
+                # Open, but maybe only by a read outside these blocks. A write takes an id.
+                sql = "SELECT pg_current_xact_id_if_assigned() IS NOT NULL AS written"
+                with self.reading():
+                    return self.conn.execute(sql).fetchone()["written"]
+            finally:
+                self._depth -= 1
 
     @contextmanager
     def _answering(self, entity: EntityModel, filter: dict | None) -> Iterator[None]:
@@ -350,15 +485,23 @@ class PostgreSQLAdapter:
 
     def next_id(self, entity: EntityModel, tenant_id: str | None = None) -> str:
         """Take the next id for an entity from its sequence. This commits."""
-        if not self._sequence_service:
-            raise RuntimeError("Database not connected")
         with self._lock:
-            return self._sequence_service.next_id(
-                entity_name=entity.name,
-                abbreviation=entity.abbreviation,
-                scope=entity.scope,
-                tenant_id=tenant_id,
-            )
+            if self._depth == 0:
+                self._ensure_connected()
+            if not self._sequence_service:
+                raise RuntimeError("Database not connected")
+            self._depth += 1
+            try:
+                value = self._sequence_service.next_id(
+                    entity_name=entity.name,
+                    abbreviation=entity.abbreviation,
+                    scope=entity.scope,
+                    tenant_id=tenant_id,
+                )
+                self._uncommitted = False
+                return value
+            finally:
+                self._depth -= 1
 
     def create_no_commit(
         self,
@@ -440,18 +583,64 @@ class PostgreSQLAdapter:
         return cursor.rowcount > 0
 
     def commit(self) -> None:
-        """Commit the current transaction."""
+        """Commit the current transaction.
+
+        Raises if the connection was lost; never commits on a new connection.
+        Clears uncommitted-work state so the next outermost block may reconnect.
+        """
         if not self.conn:
             raise RuntimeError("Database not connected")
+        import psycopg
+        from psycopg.pq import TransactionStatus
+
         with self._lock:
-            self.conn.commit()
+            try:
+                if self._uncommitted and self.conn.closed:
+                    raise psycopg.OperationalError(
+                        "Database connection was lost with uncommitted work"
+                    )
+                if (
+                    not self.conn.closed
+                    and self.conn.info.transaction_status == TransactionStatus.IDLE
+                    and _has_unread_data(self.conn)
+                ):
+                    with self.conn.transaction():
+                        self.conn.execute("SELECT 1")
+                else:
+                    self.conn.commit()
+            except (psycopg.OperationalError, psycopg.InterfaceError):
+                if not self.conn.closed:
+                    try:
+                        self.conn.close()
+                    except Exception:
+                        pass
+                raise
+            finally:
+                self._uncommitted = False
 
     def rollback(self) -> None:
-        """Roll back the current transaction."""
+        """Roll back the current transaction.
+
+        Succeeds quietly if the connection was lost (the server has already undone
+        the transaction) and clears uncommitted-work state so the next outermost
+        block may reconnect.
+        """
         if not self.conn:
             raise RuntimeError("Database not connected")
+        import psycopg
+
         with self._lock:
-            self.conn.rollback()
+            try:
+                if not self.conn.closed:
+                    self.conn.rollback()
+            except (psycopg.OperationalError, psycopg.InterfaceError):
+                if not self.conn.closed:
+                    try:
+                        self.conn.close()
+                    except Exception:
+                        pass
+            finally:
+                self._uncommitted = False
 
     # ------------------------------------------------------------------
     # Relation handling

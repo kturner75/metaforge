@@ -54,7 +54,7 @@ class SavedConfigStore:
                             "sqlite:///data/metaforge.db"
                             "postgresql+psycopg://user:pass@host/db"
         """
-        self._engine = create_engine(database_url)
+        self._engine = create_engine(database_url, pool_pre_ping=True)
         self._ensure_table()
 
     # ------------------------------------------------------------------
